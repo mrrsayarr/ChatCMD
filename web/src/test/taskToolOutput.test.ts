@@ -1,7 +1,10 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { formatToolOutput } from '../tasks/taskToolOutput';
+import { setAppLanguage } from '../i18n';
 
 describe('tool result envelope rendering', () => {
+  beforeEach(() => setAppLanguage('en', false));
+  afterEach(() => setAppLanguage('en', false));
   it('keeps the legacy fs_list array renderer unchanged', () => {
     const output = formatToolOutput('fs_list', [
       { path: 'D:/repo/src', name: 'src', entryType: 'directory', size: 0 },
@@ -25,11 +28,11 @@ describe('tool result envelope rendering', () => {
     });
 
     expect(output).toContain('📄 D:/repo/a.rs');
-    expect(output).toContain('Thứ tự: Filesystem');
-    expect(output).toContain('Phiên bản thư mục: sha256:directory-version');
-    expect(output).toContain('Còn dữ liệu ở trang tiếp theo.');
-    expect(output).toContain('Kết quả bị cắt: Metadata Budget');
-    expect(output).toContain('Nội dung đầy đủ: artifact-1');
+    expect(output).toContain('Sort order: Filesystem');
+    expect(output).toContain('Directory version: sha256:directory-version');
+    expect(output).toContain('More results are available on the next page.');
+    expect(output).toContain('Results truncated: Metadata Budget');
+    expect(output).toContain('Full content: artifact-1');
     expect(output).not.toContain('opaque-secret-cursor');
   });
 
@@ -41,9 +44,25 @@ describe('tool result envelope rendering', () => {
       stdout: 'PASS text is not authoritative', stderr: 'failure details',
     });
 
-    expect(output).toContain('Lệnh: cargo');
+    expect(output).toContain('Command: cargo');
     expect(output).toContain('Exit code: 7');
-    expect(output).toContain('Thư mục: D:/repo');
+    expect(output).toContain('Directory: D:/repo');
     expect(output).not.toContain('sha256:test');
+  });
+
+  it('formats tool output in Vietnamese when selected', () => {
+    setAppLanguage('vi', false);
+    expect(formatToolOutput('fs_find', [])).toBe('Không có kết quả.');
+    expect(formatToolOutput('shell_list', [{ sessionId: 'session-1' }])).toContain('Phiên terminal');
+  });
+
+  it('uses English labels for artifact metadata by default', () => {
+    const output = formatToolOutput('task_artifact_read', {
+      artifact: { relativePath: 'report.txt', mediaType: 'text/plain', sizeBytes: 12 },
+    });
+    expect(output).toContain('Type: text/plain');
+    expect(output).toContain('Size: 12');
+    expect(output).not.toContain('Loại:');
+    expect(output).not.toContain('Kích thước:');
   });
 });

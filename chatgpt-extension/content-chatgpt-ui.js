@@ -1,6 +1,11 @@
 (() => {
-  function renderReturnToChatCmd(enabled) {
-    renderChatCmdControlledState(enabled);
+  let currentLanguage = 'en';
+  let returnEnabled = false;
+  function renderReturnToChatCmd(enabled, language = 'en') {
+    if (language === 'vi' || language === 'en') currentLanguage = language;
+    returnEnabled = enabled === true;
+    const vi = currentLanguage === 'vi';
+    renderChatCmdControlledState(enabled, currentLanguage);
     const id = 'chatcmd-return-to-app';
     document.getElementById(id)?.remove();
     if (!enabled) return;
@@ -8,13 +13,13 @@
     const button = document.createElement('button');
     button.id = id;
     button.type = 'button';
-    button.setAttribute('aria-label', 'Quay lại ChatCMD');
-    button.title = 'Quay lại ChatCMD';
+    button.setAttribute('aria-label', vi ? 'Quay lại ChatCMD' : 'Return to ChatCMD');
+    button.title = vi ? 'Quay lại ChatCMD' : 'Return to ChatCMD';
     button.innerHTML = `
       <span data-chatcmd-return-icon aria-hidden="true">↩</span>
       <span data-chatcmd-return-copy>
-        <strong>Quay lại ChatCMD</strong>
-        <small>Bấm để trở về</small>
+        <strong>${vi ? 'Quay lại ChatCMD' : 'Return to ChatCMD'}</strong>
+        <small>${vi ? 'Bấm để trở về' : 'Click to return'}</small>
       </span>
       <i data-chatcmd-return-dot aria-hidden="true"></i>
     `;
@@ -77,18 +82,25 @@
     button.addEventListener('click', () => {
       button.disabled = true;
       button.style.opacity = '.7';
-      copy.querySelector('small').textContent = 'Đang quay lại…';
+      copy.querySelector('small').textContent = vi ? 'Đang quay lại…' : 'Returning…';
       globalThis.ChatCmdRuntime.sendMessage({ type: 'chatcmd-return-to-source' }, () => {
         button.disabled = false;
         button.style.opacity = '';
-        copy.querySelector('small').textContent = 'Bấm để trở về';
+        copy.querySelector('small').textContent = vi ? 'Bấm để trở về' : 'Click to return';
       });
     });
 
     document.documentElement.appendChild(button);
   }
 
-  function renderChatCmdControlledState(enabled) {
+  chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+    if (message?.type !== 'chatcmd-language-change') return false;
+    renderReturnToChatCmd(returnEnabled, message.language);
+    sendResponse({ ok: true });
+    return false;
+  });
+
+  function renderChatCmdControlledState(enabled, language = 'en') {
     const bannerId = 'chatcmd-controlled-banner';
     const frameId = 'chatcmd-controlled-frame';
     document.getElementById(bannerId)?.remove();
@@ -99,6 +111,7 @@
     banner.id = bannerId;
     banner.setAttribute('role', 'status');
     banner.setAttribute('aria-live', 'polite');
+    const vi = language === 'vi';
     banner.innerHTML = `
       <span data-chatcmd-warning-icon aria-hidden="true">
         <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
@@ -107,10 +120,10 @@
         </svg>
       </span>
       <span data-chatcmd-warning-copy>
-        <strong>Đừng thao tác với tab ChatGPT này</strong>
-        <span>Tab ChatGPT này đang được xử lý bởi ChatCMD, xin đừng thao tác trên tab trình duyệt này khi bạn vẫn đang sử dụng trên ChatCMD vì có thể gây lỗi cho bên ChatCMD. Chỉ đóng tab này nếu như bạn không còn sử dụng bên ChatCMD nữa.</span>
+        <strong>${vi ? 'Đừng thao tác với tab ChatGPT này' : 'Do not use this ChatGPT tab'}</strong>
+        <span>${vi ? 'Tab ChatGPT này đang được xử lý bởi ChatCMD, xin đừng thao tác trên tab trình duyệt này khi bạn vẫn đang sử dụng trên ChatCMD vì có thể gây lỗi cho bên ChatCMD. Chỉ đóng tab này nếu như bạn không còn sử dụng bên ChatCMD nữa.' : 'ChatCMD is using this ChatGPT tab. Please do not interact with it while using ChatCMD, as this may cause errors. Close this tab only when you are finished using ChatCMD.'}</span>
       </span>
-      <span data-chatcmd-warning-state><i></i> ChatCMD đang sử dụng</span>
+      <span data-chatcmd-warning-state><i></i> ${vi ? 'ChatCMD đang sử dụng' : 'ChatCMD is active'}</span>
     `;
     Object.assign(banner.style, {
       position: 'fixed', left: '24px', top: '24px', zIndex: '2147483646',

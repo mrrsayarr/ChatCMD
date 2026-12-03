@@ -7,6 +7,7 @@ let approvalReconnectTimer = null;
 let approvalReconnectAttempt = 0;
 let approvalConnectionGeneration = 0;
 let approvalSoundEnabled = true;
+let approvalLanguage = 'en';
 
 async function startApprovalBridge() {
   const stored = await chrome.storage.local.get(APPROVAL_BASE_URL_KEY);
@@ -177,8 +178,20 @@ function configureApprovalSound(enabled) {
   void broadcastApprovalState();
 }
 
+function configureApprovalLanguage(language) {
+  approvalLanguage = language === 'vi' ? 'vi' : 'en';
+  void broadcastApprovalState();
+  void broadcastChatGptLanguage();
+}
+
+async function broadcastChatGptLanguage() {
+  const tabs = await chatGptTabs();
+  await Promise.all(tabs.filter((tab) => tab.id).map((tab) => sendToChatGpt(tab.id,
+    { type: 'chatcmd-language-change', language: approvalLanguage }, { quiet: true }).catch(() => undefined)));
+}
+
 async function approvalBridgeState() {
-  return { items: sortedApprovalItems(), baseUrl: approvalBaseUrl, connected: Boolean(approvalSocket && approvalSocket.readyState === WebSocket.OPEN), soundEnabled: approvalSoundEnabled };
+  return { items: sortedApprovalItems(), baseUrl: approvalBaseUrl, connected: Boolean(approvalSocket && approvalSocket.readyState === WebSocket.OPEN), soundEnabled: approvalSoundEnabled, language: approvalLanguage };
 }
 
 async function resolveGlobalApproval(message) {
@@ -225,7 +238,7 @@ async function resolveGlobalApproval(message) {
 }
 
 async function broadcastApprovalState() {
-  const payload = { type: 'chatcmd-global-approval-state', items: sortedApprovalItems(), soundEnabled: approvalSoundEnabled };
+  const payload = { type: 'chatcmd-global-approval-state', items: sortedApprovalItems(), soundEnabled: approvalSoundEnabled, language: approvalLanguage };
   const tabs = await chatGptTabs();
   await Promise.all(tabs.filter((tab) => tab.id).map(async (tab) => {
     try { await sendToChatGpt(tab.id, payload, { quiet: true }); } catch { /* tab can still be loading */ }

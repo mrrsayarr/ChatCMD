@@ -5,9 +5,10 @@ import { resolveAppLanguage, setAppLanguage, tr } from '../i18n';
 describe('app language resolution', () => {
   afterEach(() => setAppLanguage('en', false));
 
-  it('uses Vietnamese for vi browser locales and English for en locales', () => {
-    expect(resolveAppLanguage('vi-VN')).toBe('vi');
+  it('defaults to English regardless of browser locale', () => {
+    expect(resolveAppLanguage('vi-VN')).toBe('en');
     expect(resolveAppLanguage('en-US')).toBe('en');
+    expect(resolveAppLanguage('fr-FR')).toBe('en');
   });
 
   it('falls back to English for every unsupported browser locale', () => {

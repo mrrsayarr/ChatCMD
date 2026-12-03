@@ -6,6 +6,7 @@ import { ExtensionSetupPage } from './extensions/ExtensionSetupPage';
 import { GlobalChatGptExtensionPrompt } from './extensions/GlobalChatGptExtensionPrompt';
 import { applyAppFont, applyTaskFontScale, applyUploadedFont, DEFAULT_APP_FONT, DEFAULT_TASK_FONT_SCALE } from './fontPreferences';
 import { useAppLanguage, tr } from './i18n';
+import { chatGptExtensionStatus } from './chatgptBridge';
 import { AgentsPage } from './pages/AgentsPage';
 import { DashboardPage } from './pages/DashboardPage';
 import { LiveTerminalPage } from './pages/LiveTerminalPage';
@@ -26,7 +27,8 @@ import { GlobalUpdatePrompt } from './updates/GlobalUpdatePrompt';
 const legacyPaths = ['/login', '/register', '/plans', '/account', '/payment', '/payments', '/purchase', '/checkout'];
 
 export default function App() {
-  useAppLanguage();
+  const language = useAppLanguage();
+  useEffect(() => { void chatGptExtensionStatus(); }, [language]);
   return <AuthGate><RealtimeProvider><GlobalDocumentTitleBridge /><SoundNotificationsBridge /><GlobalSubagentFallbackBridge /><GlobalConversationApprovalQueue /><GlobalPlanQuestionQueue /><GlobalChatGptExtensionPrompt /><GlobalUpdatePrompt /><Routes><Route element={<Shell />}><Route index element={<DashboardPage />} /><Route path="tasks/:taskId?" element={<TasksPage />} /><Route path="sessions" element={<SessionsPage />} /><Route path="sessions/terminal/:sessionId" element={<LiveTerminalPage />} /><Route path="sessions/:sessionId" element={<SessionDetailPage />} /><Route path="agents" element={<AgentsPage />} /><Route path="skills" element={<SkillsPage />} /><Route path="settings" element={<SettingsPage />} /><Route path="extension/setup" element={<ExtensionSetupPage />} />{legacyPaths.map((path) => <Route key={path} path={path} element={<Navigate replace to="/" />} />)}<Route path="*" element={<NotFound />} /></Route></Routes></RealtimeProvider></AuthGate>;
 }
 

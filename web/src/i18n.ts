@@ -1027,14 +1027,11 @@ function interpolate(value: string, params?: TranslateParams) {
 
 export function resolveAppLanguage(browserLanguage?: string, stored?: unknown): AppLanguage {
   if (stored === 'vi' || stored === 'en') return stored;
-  const value = (browserLanguage || '').trim().toLowerCase();
-  if (value === 'vi' || value.startsWith('vi-')) return 'vi';
-  if (value === 'en' || value.startsWith('en-')) return 'en';
+  // The management interface starts in English unless the user has saved a choice.
+  // Keep the parameter for callers/tests that pass browser locale; locale must not
+  // silently override the product default.
+  void browserLanguage;
   return 'en';
-}
-
-function detectBrowserLanguage(): AppLanguage {
-  return resolveAppLanguage(typeof navigator === 'undefined' ? undefined : navigator.language);
 }
 
 function storedLanguage(): AppLanguage | undefined {
@@ -1045,7 +1042,7 @@ function storedLanguage(): AppLanguage | undefined {
   } catch { return undefined; }
 }
 
-let language: AppLanguage = storedLanguage() ?? detectBrowserLanguage();
+let language: AppLanguage = storedLanguage() ?? 'en';
 
 export function getAppLanguage() { return language; }
 export function appLocale() { return language === 'vi' ? 'vi-VN' : 'en-US'; }

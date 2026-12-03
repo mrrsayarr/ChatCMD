@@ -26,7 +26,7 @@ const waitForAssistant = globalThis.ChatCmdMonitor.create({
 });
 
 void globalThis.ChatCmdRuntime.sendMessage({ type: 'chatcmd-return-binding-status' }, (response) => {
-  if (response?.ok && response.enabled) renderReturnToChatCmd(true);
+  if (response?.ok && response.enabled) globalThis.ChatCmdConversationUi?.renderReturnToChatCmd(true, response.language);
 });
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
