@@ -1,3 +1,5 @@
+mod control;
+mod cwd;
 mod live;
 mod operations;
 

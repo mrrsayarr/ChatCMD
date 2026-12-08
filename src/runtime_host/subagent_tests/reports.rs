@@ -362,6 +362,42 @@ async fn completed_without_report_is_explicitly_missing_and_never_verified() {
 }
 
 #[tokio::test]
+async fn requested_model_hint_is_trimmed_metadata_and_first_registration_wins() {
+    let (host, parent, _registration, _id, _dir) = fallback_fixture().await;
+    let registered = host
+        .register_subagent_with_requested_model(
+            &parent,
+            "Hinted reader",
+            "Read the hinted source",
+            None,
+            Some(" GPT-Requested "),
+        )
+        .await
+        .expect("register with hint");
+    assert_eq!(registered["requestedModel"], "GPT-Requested");
+    assert_ne!(registered["requestedModel"], registered["subagentId"]);
+    let duplicate = host
+        .register_subagent_with_requested_model(
+            &parent,
+            "Hinted reader",
+            "Read the hinted source",
+            None,
+            Some("GPT-Other"),
+        )
+        .await
+        .expect("duplicate registration");
+    assert_eq!(duplicate["duplicate"], true);
+    assert_eq!(
+        duplicate["requestedModel"], "GPT-Requested",
+        "a retry hint never replaces the persisted first hint"
+    );
+    let stored = host
+        .requested_model_for_subagent(registered["subagentId"].as_str().unwrap())
+        .await;
+    assert_eq!(stored.as_deref(), Some("GPT-Requested"));
+}
+
+#[tokio::test]
 async fn empty_completion_does_not_consume_the_child_terminal_transition() {
     let (host, parent, registration, _id, _dir) = fallback_fixture().await;
     let child = begin_child(&host, &parent, &registration).await;

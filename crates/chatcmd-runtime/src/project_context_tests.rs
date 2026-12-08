@@ -52,6 +52,29 @@ async fn applies_root_and_nested_agents_without_sibling_leakage() {
 }
 
 #[tokio::test]
+async fn bundle_workspace_is_the_canonical_chosen_project() {
+    let fixture = TempDir::new().expect("fixture");
+    let chosen = fixture.path().join("chosen-project");
+    write(&chosen.join("AGENTS.md"), "chosen rules");
+
+    let bundle = ProjectContextService::default()
+        .load(&chosen, &[])
+        .await
+        .expect("context");
+
+    assert_eq!(
+        bundle.workspace,
+        chosen
+            .canonicalize()
+            .expect("canonical chosen project")
+            .to_string_lossy()
+            .into_owned()
+    );
+    assert_eq!(bundle.rules.len(), 1);
+    assert_eq!(bundle.rules[0].content, "chosen rules");
+}
+
+#[tokio::test]
 async fn codex_rules_are_hidden_discovered_in_deterministic_order() {
     let fixture = TempDir::new().expect("fixture");
     write(&fixture.path().join("AGENTS.md"), "root");

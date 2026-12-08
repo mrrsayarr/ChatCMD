@@ -173,11 +173,106 @@ tool_args!(ReplaceTextArgs {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     expected_occurrences: Option<usize>
 });
+#[derive(Debug, Clone, Deserialize, Serialize, schemars::JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TextPositionArgs {
+    line: usize,
+    column: usize,
+}
+
+/// One `fs_apply_edits` item, mirroring the runtime `TextEdit` contract:
+/// byte items carry `startByte`/`endByte`, lineColumn items carry
+/// `start`/`end`. Opposite-system fields stay optional and are skipped
+/// when absent, so explicit-null payloads from older callers still parse
+/// and serialize to the same runtime shape the approval summary reads.
+///
+/// Deserialization is manual (see below) because `deny_unknown_fields`
+/// is not reliably honored through serde's untagged buffering: a helper
+/// struct carrying `deny_unknown_fields`, like the runtime `TextEdit`,
+/// rejects extra or misspelled edit properties before variant selection.
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema, PartialEq, Eq)]
+#[serde(untagged)]
+enum ApplyEditItemArgs {
+    Byte {
+        #[serde(rename = "startByte")]
+        #[schemars(rename = "startByte")]
+        start_byte: u64,
+        #[serde(rename = "endByte")]
+        #[schemars(rename = "endByte")]
+        end_byte: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        start: Option<TextPositionArgs>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        end: Option<TextPositionArgs>,
+        text: String,
+    },
+    LineColumn {
+        #[serde(default, rename = "startByte", skip_serializing_if = "Option::is_none")]
+        #[schemars(rename = "startByte")]
+        start_byte: Option<u64>,
+        #[serde(default, rename = "endByte", skip_serializing_if = "Option::is_none")]
+        #[schemars(rename = "endByte")]
+        end_byte: Option<u64>,
+        start: TextPositionArgs,
+        end: TextPositionArgs,
+        text: String,
+    },
+}
+
+impl<'de> Deserialize<'de> for ApplyEditItemArgs {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct EditItemHelper {
+            #[serde(default)]
+            start_byte: Option<u64>,
+            #[serde(default)]
+            end_byte: Option<u64>,
+            #[serde(default)]
+            start: Option<TextPositionArgs>,
+            #[serde(default)]
+            end: Option<TextPositionArgs>,
+            text: String,
+        }
+
+        let EditItemHelper {
+            start_byte,
+            end_byte,
+            start,
+            end,
+            text,
+        } = <EditItemHelper as Deserialize>::deserialize(deserializer)?;
+        match (start_byte, end_byte, start, end) {
+            (Some(start_byte), Some(end_byte), start, end) => Ok(Self::Byte {
+                start_byte,
+                end_byte,
+                start,
+                end,
+                text,
+            }),
+            (start_byte, end_byte, Some(start), Some(end)) => Ok(Self::LineColumn {
+                start_byte,
+                end_byte,
+                start,
+                end,
+                text,
+            }),
+            _ => Err(<D::Error as serde::de::Error>::custom(
+                "edit must carry startByte/endByte or start/end",
+            )),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize, schemars::JsonSchema)]
 #[serde(untagged)]
 enum ApplyEditsSourceArgs {
     Inline {
-        edits: Vec<chatcmd_runtime::TextEdit>,
+        #[schemars(length(min = 1))]
+        edits: Vec<ApplyEditItemArgs>,
         #[serde(
             default,
             rename = "contentRef",
@@ -195,7 +290,12 @@ enum ApplyEditsSourceArgs {
     },
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize, schemars::JsonSchema)]
+const APPLY_EDITS_SCHEMA_ID: &str = concat!(module_path!(), "::ApplyEditsArgs");
+
+#[path = "fs_apply_edits_schema.rs"]
+mod fs_apply_edits_schema;
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ApplyEditsArgs {
     #[serde(flatten)]

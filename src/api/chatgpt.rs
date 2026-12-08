@@ -29,6 +29,7 @@ pub(super) struct CreateRequest {
 #[serde(rename_all = "camelCase")]
 pub(super) struct ContinueRequest {
     model: Option<String>,
+    project_folder: Option<String>,
     content: String,
 }
 
@@ -55,12 +56,15 @@ pub(super) async fn create_request(
     let agent_id = input.agent_id.trim();
     let agent_name = enabled_agent_name(&state, agent_id).await?;
     let model = normalize_model(input.model.as_deref());
-    let project_folder = input
-        .project_folder
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty());
-    let submitted = wrapped_message(&agent_name, project_folder, input.content.trim());
+    // The structured selection will bind the new task's scope when the
+    // bridge starts, so it must be an absolute existing directory; reject
+    // anything else (relative, missing, or a file) before persisting it.
+    let project_folder = canonical_structured_project_folder(input.project_folder.as_deref())?;
+    let submitted = wrapped_message(
+        &agent_name,
+        project_folder.as_deref(),
+        input.content.trim(),
+    );
     let now = now_ms();
     let request_id = Uuid::new_v4().to_string();
     let turn_id = format!("chatgpt-turn-{}", Uuid::new_v4());
@@ -76,7 +80,7 @@ pub(super) async fn create_request(
         .bind(&model)
         .bind(input.content.trim())
         .bind(&submitted)
-        .bind(project_folder)
+        .bind(project_folder.as_deref())
         .bind(now)
         .bind(now)
         .execute(state.repository.pool())
@@ -96,11 +100,11 @@ pub(super) async fn task_bridge(
     State(state): State<Arc<AppState>>,
     Path(task_id): Path<String>,
 ) -> Result<Json<Value>, Problem> {
-    let row = sqlx::query("SELECT t.id AS task_id,COALESCE(c.conversation_id,r.conversation_id) AS conversation_id,COALESCE(c.conversation_url,r.conversation_url) AS conversation_url,COALESCE(c.model,r.model,'Auto') AS model,CASE WHEN r.status IN ('queued','running','stop_requested') THEN r.id END AS active_request_id,r.id AS latest_request_id,t.status AS task_status,r.status AS active_status,r.submitted_content AS active_submitted_content,r.submitted_content AS latest_submitted_content FROM tasks t LEFT JOIN chatgpt_conversations c ON c.task_id=t.id LEFT JOIN chatgpt_bridge_requests r ON r.id=COALESCE(c.active_request_id,(SELECT id FROM chatgpt_bridge_requests WHERE task_id=t.id ORDER BY updated_at_ms DESC,id DESC LIMIT 1)) WHERE t.id=? AND t.source='chatgpt_web'")
+    let row = sqlx::query("SELECT t.id AS task_id,t.project_folder AS project_folder,COALESCE(c.conversation_id,r.conversation_id) AS conversation_id,COALESCE(c.conversation_url,r.conversation_url) AS conversation_url,COALESCE(c.model,r.model,'Auto') AS model,CASE WHEN r.status IN ('queued','running','stop_requested') THEN r.id END AS active_request_id,r.id AS latest_request_id,t.status AS task_status,r.status AS active_status,r.submitted_content AS active_submitted_content,r.submitted_content AS latest_submitted_content FROM tasks t LEFT JOIN chatgpt_conversations c ON c.task_id=t.id LEFT JOIN chatgpt_bridge_requests r ON r.id=COALESCE(c.active_request_id,(SELECT id FROM chatgpt_bridge_requests WHERE task_id=t.id ORDER BY updated_at_ms DESC,id DESC LIMIT 1)) WHERE t.id=? AND t.source='chatgpt_web'")
         .bind(task_id.trim()).fetch_optional(state.repository.pool()).await.map_err(db_problem)?.ok_or_else(not_found_chat)?;
     Ok(Json(json!({
         "taskId": row.get::<String, _>("task_id"), "conversationId": row.get::<Option<String>, _>("conversation_id"),
-        "conversationUrl": row.get::<Option<String>, _>("conversation_url"), "model": row.get::<String, _>("model"),
+        "conversationUrl": row.get::<Option<String>, _>("conversation_url"), "model": row.get::<String, _>("model"), "projectFolder": row.get::<Option<String>, _>("project_folder"),
         "activeRequestId": row.get::<Option<String>, _>("active_request_id"), "latestRequestId": row.get::<Option<String>, _>("latest_request_id"), "taskStatus": row.get::<String, _>("task_status"),
         "activeStatus": row.get::<Option<String>, _>("active_status"), "activeSubmittedContent": row.get::<Option<String>, _>("active_submitted_content"), "latestSubmittedContent": row.get::<Option<String>, _>("latest_submitted_content"),
     })))
@@ -133,7 +137,52 @@ pub(super) async fn continue_message(
         .as_deref()
         .map(|value| normalize_model(Some(value)))
         .unwrap_or_else(|| row.get::<String, _>("model"));
-    let project_folder = row.get::<Option<String>, _>("project_folder");
+    // Structured precedence: an already-bound task folder (genuine desktop
+    // UI selection persisted on the task/bridge request, or an earlier
+    // binding) is never replaced by a per-message attachment or a free-text
+    // label in content. A trusted UI selection may only fill an empty scope.
+    let existing_folder = row
+        .get::<Option<String>, _>("project_folder")
+        .filter(|value| !value.trim().is_empty());
+    // A bound folder is authoritative and is preserved verbatim. A
+    // structured candidate supplied for a bound task must name that same
+    // directory, compared by canonical filesystem identity so normal and
+    // verbatim spellings match; a stale differing candidate is rejected
+    // here, before any bridge-request insert or task scope update in this
+    // transaction. An absent/empty candidate keeps the legacy behaviour.
+    // Only a candidate that would fill an empty scope is validated and
+    // canonicalized before binding.
+    let has_existing_folder = existing_folder.is_some();
+    let project_folder = match existing_folder {
+        Some(existing) => {
+            if input
+                .project_folder
+                .as_deref()
+                .is_some_and(|value| !value.trim().is_empty())
+            {
+                let candidate = canonical_structured_project_folder(input.project_folder.as_deref())?;
+                let candidate = candidate.as_deref().unwrap_or_default();
+                let matches = match canonical_structured_project_folder(Some(existing.as_str())) {
+                    Ok(Some(existing_canonical)) => existing_canonical == candidate,
+                    _ => {
+                        existing.trim() == candidate
+                            || existing.trim()
+                                == input.project_folder.as_deref().unwrap_or_default().trim()
+                    }
+                };
+                if !matches {
+                    return Err(Problem::new(
+                        StatusCode::CONFLICT,
+                        "Project folder mismatch",
+                        "The structured project folder does not match the folder already bound to this task.",
+                    ));
+                }
+            }
+            Some(existing)
+        }
+        None => canonical_structured_project_folder(input.project_folder.as_deref())?,
+    };
+    let fills_empty_scope = !has_existing_folder && project_folder.is_some();
     let submitted = input.content.trim().to_owned();
     let request_id = Uuid::new_v4().to_string();
     let turn_id = format!("chatgpt-turn-{}", Uuid::new_v4());
@@ -159,6 +208,15 @@ pub(super) async fn continue_message(
         .execute(&mut *transaction)
         .await
         .map_err(db_problem)?;
+    if fills_empty_scope {
+        sqlx::query("UPDATE tasks SET project_folder=?,updated_at_ms=? WHERE id=? AND (project_folder IS NULL OR trim(project_folder)='')")
+            .bind(project_folder.as_deref())
+            .bind(now)
+            .bind(task_id)
+            .execute(&mut *transaction)
+            .await
+            .map_err(db_problem)?;
+    }
     sqlx::query("UPDATE chatgpt_conversations SET model=?,active_request_id=?,updated_at_ms=? WHERE task_id=?")
         .bind(&model)
         .bind(&request_id)

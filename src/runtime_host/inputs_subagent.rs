@@ -27,6 +27,9 @@ pub(super) struct SubagentStartInput {
     pub(super) instructions_version: Option<String>,
     #[serde(default)]
     pub(super) approval_grant: Option<SubagentApprovalGrantInput>,
+    /// Metadata-only display hint; never a sampling preference.
+    #[serde(default)]
+    pub(super) requested_model: Option<String>,
 }
 
 #[derive(Deserialize)]

@@ -33,21 +33,15 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (!globalThis.ChatCmdRuntime.current(CONTENT_CONTEXT)) return false;
   if (message?.type === 'chatcmd-content-alive' && message.kind === 'chatgpt') { sendResponse({ ok: true, kind: 'chatgpt', captureProtocol: 2, compactProtocol: globalThis.ChatCmdCompact?.version, clockProtocol: globalThis.ChatCmdCaptureClock?.version, renderProtocol: globalThis.ChatCmdRenderBridge?.version, captureReady: Boolean(globalThis.ChatCmdCaptureClock && globalThis.ChatCmdObserver && globalThis.ChatCmdTranscript && globalThis.ChatCmdNativeCapture) }); return false; }
   if (message?.type === 'chatcmd-chatgpt-run') {
+    if (message.requestId && activeRequest?.id === message.requestId) { console.warn('[ChatCMD bridge] duplicate chatgpt-run ignored', chatGptRunDiagnostic(message)); sendResponse({ ok: true, duplicate: true, requestId: message.requestId }); return false; }
     const composer = findComposer();
-    if (!composer || findStopButton() || globalThis.ChatCmdCompact?.busy) {
-      sendResponse({ ok: false, error: 'Tab ChatGPT chưa sẵn sàng nhận tin nhắn mới.' });
-      return false;
-    }
-    if (activeRequest && Date.now() - activeRequest.startedAt < 1_500) {
-      sendResponse({ ok: false, error: 'Tab ChatGPT này đang xử lý một yêu cầu khác.' });
-      return false;
-    }
+    if (!composer || findStopButton() || globalThis.ChatCmdCompact?.busy) { sendResponse({ ok: false, error: 'Tab ChatGPT chưa sẵn sàng nhận tin nhắn mới.' }); return false; }
+    if (activeRequest && !isRecoverableStaleRequest(activeRequest)) { console.warn('[ChatCMD bridge] distinct chatgpt-run rejected while tab busy', chatGptRunDiagnostic(message)); sendResponse({ ok: false, error: 'Tab ChatGPT này đang xử lý một yêu cầu khác.' }); return false; }
+    if (activeRequest) console.warn('[ChatCMD bridge] stale chatgpt-run slot recovered', chatGptRunDiagnostic(message));
     if (document.documentElement?.dataset) document.documentElement.dataset.chatcmdRequestId = message.requestId;
     activeRequest?.observer?.stop();
-    activeRequest = { id: message.requestId, stopRequested: false, retryCount: 0, resultReported: false, startedAt: Date.now() };
-    void runRequest(message).finally(() => {
-      if (activeRequest?.id === message.requestId) { activeRequest.observer?.finish(); activeRequest = null; }
-    });
+    activeRequest = { id: message.requestId, stopRequested: false, retryCount: 0, resultReported: false, startedAt: Date.now(), liveRunner: true };
+    void runRequest(message).finally(() => { if (activeRequest?.id === message.requestId) { activeRequest.observer?.finish(); activeRequest = null; } });
     sendResponse({ ok: true });
     return false;
   }
@@ -103,14 +97,15 @@ async function runRequest(message) {
   let conversationId;
   let conversationUrl;
   try {
-    const composer = await waitForComposer();
-    await selectModel(message.model);
+    const composer = await waitForComposer(); if (activeRequest !== owner) return;
+    await selectModel(message.model, owner);
     const assistantCount = assistantNodes().length;
     if (activeRequest !== owner) return;
     if (owner) owner.observer = globalThis.ChatCmdObserver?.create(message.requestId, message.submittedContent, {
       current: () => activeRequest === owner && globalThis.ChatCmdRuntime.current(CONTENT_CONTEXT),
     });
     await attachFiles(composer, message.attachments);
+    if (activeRequest !== owner) return;
     await submitPrompt(message.submittedContent);
     ({ conversationId, conversationUrl } = await waitForConversationIdentity());
     started = true;
@@ -151,6 +146,8 @@ async function runRequest(message) {
   }
 }
 
+function chatGptRunDiagnostic(message) { const parts = /^subagent:(.+):(\d+)$/.exec(String(message?.requestId || '')); return { tabId: message?.tabId ?? null, requestId: message?.requestId || null, activeRequestId: activeRequest?.id || null, subagentId: message?.subagentId || parts?.[1] || null, attempt: Number(message?.attempt) || (parts ? Number(parts[2]) : null) }; }
+function isRecoverableStaleRequest(request) { return Boolean(request && (request.resultReported || request.observer?.active === false || (!request.liveRunner && !request.observer && Date.now() - request.startedAt >= 1_500))); }
 function requestObservationLost(owner) {
   owner?.observer?.scan();
   return activeRequest !== owner || Boolean(owner?.observer && !owner.observer.active);
@@ -273,19 +270,21 @@ function composerMissingMessage() {
   return `Không tìm thấy ô nhập ChatGPT trên ${path}. Hãy kiểm tra tab ChatGPT đầu tiên đang ở giao diện chat và bạn đã đăng nhập.`;
 }
 
-async function selectModel(model) {
+async function selectModel(model, owner = activeRequest) {
   const target = String(model || '').trim();
   if (!target || ['auto', 'default', 'mặc định'].includes(target.toLowerCase())) return;
   const button = findModelSwitcherButton();
   if (!button) throw new Error(`ChatGPT hiện không hiển thị bộ chọn model cụ thể. Hãy dùng Auto trên giao diện ChatCMD.`);
   button.click();
   await delay(250);
+  if (activeRequest !== owner) return;
   const option = await waitFor(() => {
     const candidates = [...document.querySelectorAll('[role="menuitem"], [role="option"], [data-radix-collection-item]')]
       .filter((item) => isVisible(item) && !item.closest('form[data-type="unified-composer"]'));
     const wanted = normalize(target);
     return candidates.find((item) => normalize(item.textContent).includes(wanted)) || null;
   }, 4_000, `Không tìm thấy model “${target}” trong menu ChatGPT.`);
+  if (activeRequest !== owner) return;
   option.click();
   await delay(200);
 }
@@ -460,7 +459,7 @@ function errorMessage(error) { return error instanceof Error ? error.message : S
 async function adoptObservedRequest(request, user = null) {
   if (activeRequest || !globalThis.ChatCmdRuntime.current(CONTENT_CONTEXT)) return;
   const owner = { id: request.id, stopRequested: request.status === 'stop_requested',
-    resultReported: false, retryCount: 0, startedAt: Date.now() };
+    resultReported: false, retryCount: 0, startedAt: Date.now(), liveRunner: true };
   activeRequest = owner;
   const currentUser = user || globalThis.ChatCmdTranscript.latestUser();
   owner.observer = globalThis.ChatCmdObserver.create(request.id, request.submittedContent, {

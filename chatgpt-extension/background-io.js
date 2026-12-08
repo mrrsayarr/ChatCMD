@@ -16,7 +16,10 @@ async function releaseRequest(requestId) {
   await chrome.storage.session.remove(requestKey(requestId));
 }
 
+function chatGptRunDiagnostic(tabId, payload) { const parts = /^subagent:(.+):(\d+)$/.exec(String(payload?.requestId || '')); return `tabId=${tabId ?? 'null'} requestId=${payload?.requestId || 'null'} subagentId=${payload?.subagentId || parts?.[1] || 'null'} attempt=${payload?.attempt || parts?.[2] || 'null'}`; }
+
 async function sendToChatGpt(tabId, payload, options = {}) {
+  if (payload?.type === 'chatcmd-chatgpt-run' && payload.tabId !== tabId) payload = { ...payload, tabId };
   if (payload?.type?.startsWith('chatcmd-compact-') && !await contentScriptAlive(tabId, 'chatgpt')) {
     await injectChatGptScripts(tabId);
   }
@@ -37,10 +40,11 @@ async function sendToChatGpt(tabId, payload, options = {}) {
       const response = await chrome.tabs.sendMessage(tabId, payload);
       if (response?.ok) {
         if (!quiet) await logExtension('info', 'background', `Tab ${tabId} phản hồi thành công ở lần ${attempt + 1}.`);
+        if (payload?.type === 'chatcmd-chatgpt-run' && response?.duplicate === true) await logExtension('warn', 'background', `Duplicate chatgpt-run ignored ${chatGptRunDiagnostic(tabId, payload)}.`);
         return response;
       }
       lastError = new Error(response?.error || 'ChatGPT content script không thể hoàn tất yêu cầu.');
-      await logExtension('error', 'content-chatgpt', `Tab ${tabId} đã nhận yêu cầu nhưng trả lỗi: ${errorMessage(lastError)}`);
+      await logExtension('error', 'content-chatgpt', `Tab ${tabId} đã nhận yêu cầu nhưng trả lỗi: ${errorMessage(lastError)}${payload?.type === 'chatcmd-chatgpt-run' ? ` ${chatGptRunDiagnostic(tabId, payload)}` : ''}`);
       throw lastError;
     } catch (error) {
       lastError = error;

@@ -26,6 +26,11 @@ function childAgent(): SubagentRun {
     completedAtUtc: startedAt,
     attempt: 1,
     maxRuntimeMs: 1_800_000,
+    requestedModel: 'GPT-Requested',
+    effectiveModel: 'GPT-Requested',
+    effectiveModelVerified: false,
+    dispatchRoute: 'extensionFallback',
+    workOutcome: 'partial',
   };
 }
 
@@ -63,6 +68,8 @@ function childDetail(): TaskDetail {
 beforeEach(() => {
   setAppLanguage('en', false);
   realtime.listener = null;
+  // jsdom does not implement Element.scrollTo used by turn auto-scroll effects.
+  Object.defineProperty(Element.prototype, 'scrollTo', { configurable: true, writable: true, value: vi.fn() });
 });
 
 afterEach(() => {
@@ -73,12 +80,18 @@ it('opens a body-only subagent preview and keeps the full conversation in a new-
   const taskSpy = vi.spyOn(api, 'task').mockResolvedValue(childDetail());
   const { container } = render(<TaskTurnBubble turn={parentTurn()} taskId="task-chat-root" subagents={[childAgent()]} />);
 
-  const trigger = screen.getByRole('button', { name: /Child reviewer - Done - Preview conversation/ });
+  const trigger = screen.getByRole('button', { name: /Child reviewer - Done - Model hint: GPT-Requested/ });
+  expect(trigger).toHaveTextContent('Model hint: GPT-Requested');
+  expect(trigger).toHaveTextContent('Dispatch route: Browser extension fallback');
+  expect(trigger).toHaveTextContent('Effective model: Unknown');
+  expect(trigger).toHaveTextContent('Outcome: Partially completed');
   expect(trigger).toHaveAttribute('aria-haspopup', 'dialog');
   fireEvent.click(trigger);
 
   await waitFor(() => expect(taskSpy).toHaveBeenCalledWith('task-chat-child'));
   const dialog = await screen.findByRole('dialog');
+  expect(within(dialog).getByText('Model hint: GPT-Requested')).toBeInTheDocument();
+  expect(within(dialog).getByText('Effective model: Unknown')).toBeInTheDocument();
   expect(within(dialog).getByText('Child body content')).toBeInTheDocument();
   expect(dialog.querySelector('.task-detail-topbar')).toBeNull();
   expect(dialog.querySelector('.task-detail-sidebar')).toBeNull();

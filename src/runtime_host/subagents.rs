@@ -24,6 +24,7 @@ const MAX_SUBAGENT_MAX_RUNTIME_MS: i64 = 86_400_000;
 const SUBAGENT_WATCHDOG_BATCH: i64 = 100;
 
 mod coordination;
+mod dispatch_facts;
 mod grant_bootstrap;
 mod lifecycle;
 mod registration;
@@ -34,6 +35,12 @@ fn subagent_row_value(row: &sqlx::sqlite::SqliteRow) -> Value {
     let registered = row.get::<String, _>("registered_status");
     let task_status = row.get::<Option<String>, _>("task_status");
     let status = effective_status(&registered, task_status.as_deref());
+    let dispatch = chatcmd_storage::subagent_dispatch::facts_value(
+        row.get::<Option<String>, _>("dispatch_requested_model").as_deref(),
+        row.get::<Option<String>, _>("dispatch_route").as_deref(),
+        row.get::<Option<String>, _>("dispatch_effective_model").as_deref(),
+        row.get::<Option<i64>, _>("dispatch_effective_verified") == Some(1),
+    );
     json!({
         "id": row.get::<String, _>("id"),
         "parentTurnId": row.get::<String, _>("parent_turn_id"),
@@ -54,7 +61,12 @@ fn subagent_row_value(row: &sqlx::sqlite::SqliteRow) -> Value {
         ,"lastHeartbeatAtMs": row.get::<Option<i64>, _>("last_heartbeat_at_ms")
         ,"maxRuntimeMs": row.get::<i64, _>("max_runtime_ms")
         ,"startedAtMs": row.get::<Option<i64>, _>("started_at_ms")
-        ,"terminalReason": row.get::<Option<String>, _>("terminal_reason")
+        ,"terminalReason": row.get::<Option<String>, _>("terminal_reason"),
+        "requestedModel": dispatch["requestedModel"],
+        "dispatchRoute": dispatch["dispatchRoute"],
+        "dispatchMode": dispatch["dispatchMode"],
+        "effectiveModel": dispatch["effectiveModel"],
+        "effectiveModelVerified": dispatch["effectiveModelVerified"]
     })
 }
 
@@ -171,6 +183,7 @@ fn subagent_registration_value(
     name: &str,
     status: &str,
     duplicate: bool,
+    requested_model: Option<&str>,
 ) -> Value {
     json!({
         "subagentId": subagent_id,
@@ -179,6 +192,7 @@ fn subagent_registration_value(
         "name": name,
         "status": status,
         "duplicate": duplicate,
+        "requestedModel": chatcmd_storage::subagent_dispatch::normalize_model(requested_model),
         "delegationMarker": format!("{SUBAGENT_MARKER_PREFIX}{subagent_id}"),
         "instruction": "Include delegationMarker verbatim in the child agent request. The child must preserve it in its first agent_user_message call."
     })

@@ -240,3 +240,6 @@ async fn delegated_child_inherits_project_folder_and_keeps_internal_user_message
         .await
         .expect("child internal identity must see synchronized user message");
 }
+
+#[path = "user_message_attachment_scope_tests.rs"]
+mod user_message_attachment_scope_tests;

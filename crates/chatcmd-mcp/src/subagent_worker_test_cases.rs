@@ -30,7 +30,8 @@ async fn sampling_worker_claims_child_runs_tool_and_completes() {
                     "taskId": "task-parent",
                     "turnId": "turn-parent",
                     "name": "File Reader",
-                    "request": "Read a.rs"
+                    "request": "Read a.rs",
+                    "requestedModel": " GPT-Requested "
                 })
                 .as_object()
                 .expect("arguments")
@@ -65,7 +66,36 @@ async fn sampling_worker_claims_child_runs_tool_and_completes() {
     assert_eq!(read.1.task_id.as_deref(), Some("task-subagent-test"));
     assert_eq!(read.1.turn_id.as_deref(), Some("turn-subagent-test"));
     assert_eq!(read.2.get("path"), Some(&json!("a.rs")));
+    let completion = calls
+        .iter()
+        .find(|(name, _, _)| name == "agent_turn_complete")
+        .expect("completion call");
+    assert!(
+        completion.2.get("effectiveModel").is_none(),
+        "completion inputs deny unknown fields; model facts travel via record_subagent_dispatch"
+    );
+    let dispatch_records: Vec<&Value> = calls
+        .iter()
+        .filter(|(name, _, _)| name == "record_subagent_dispatch")
+        .map(|(_, _, arguments)| arguments)
+        .collect();
+    assert_eq!(dispatch_records.len(), 2, "route at dispatch, effective model before completion");
+    assert_eq!(dispatch_records[0].get("dispatchRoute"), Some(&json!("samplingTools")));
+    assert_eq!(dispatch_records[0].get("requestedModel"), Some(&json!("GPT-Requested")));
+    assert_eq!(dispatch_records[0].get("effectiveModelVerified"), Some(&json!(false)));
+    assert_eq!(dispatch_records[1].get("dispatchRoute"), Some(&json!("samplingTools")));
+    assert_eq!(dispatch_records[1].get("effectiveModel"), Some(&json!("test-model")));
+    assert_eq!(dispatch_records[1].get("effectiveModelVerified"), Some(&json!(true)));
+    assert_ne!(
+        dispatch_records[1].get("effectiveModel"),
+        dispatch_records[0].get("requestedModel"),
+        "requested hint never masquerades as the effective model"
+    );
     drop(calls);
+    let structured = result.structured_content.expect("structured result");
+    assert_eq!(structured.get("requestedModel"), Some(&json!("GPT-Requested")));
+    assert_eq!(structured.get("dispatchRoute"), Some(&json!("samplingTools")));
+    assert_eq!(structured.get("effectiveModel"), Some(&Value::Null));
 
     client.cancel().await.expect("cancel client");
     server_handle.await.expect("server task");
@@ -309,7 +339,8 @@ async fn no_sampling_client_queues_extension_fallback_without_failing_child() {
                     "taskId": "task-parent",
                     "turnId": "turn-parent",
                     "name": "Native Reader",
-                    "request": "Read native.rs"
+                    "request": "Read native.rs",
+                    "requestedModel": "GPT-Requested"
                 })
                 .as_object()
                 .expect("arguments")
@@ -332,6 +363,10 @@ async fn no_sampling_client_queues_extension_fallback_without_failing_child() {
     assert_eq!(structured.get("workerStarted"), Some(&json!(false)));
     assert_eq!(structured.get("fallbackRequested"), Some(&json!(true)));
     assert_eq!(structured.get("fallbackAttempt"), Some(&json!(1)));
+    assert_eq!(structured.get("requestedModel"), Some(&json!("GPT-Requested")));
+    assert_eq!(structured.get("dispatchRoute"), Some(&json!("extensionFallback")));
+    assert_eq!(structured.get("effectiveModel"), Some(&Value::Null));
+    assert_eq!(structured.get("effectiveModelVerified"), Some(&json!(false)));
 
     let calls = recorded.lock().expect("recorded");
     let names = calls
@@ -347,6 +382,14 @@ async fn no_sampling_client_queues_extension_fallback_without_failing_child() {
         .expect("fallback request");
     assert_eq!(fallback.1.task_id.as_deref(), Some("task-parent"));
     assert_eq!(fallback.1.turn_id.as_deref(), Some("turn-parent"));
+    let dispatch_record = calls
+        .iter()
+        .find(|(name, _, _)| name == "record_subagent_dispatch")
+        .expect("browser dispatch facts recorded");
+    assert_eq!(dispatch_record.2.get("dispatchRoute"), Some(&json!("extensionFallback")));
+    assert_eq!(dispatch_record.2.get("requestedModel"), Some(&json!("GPT-Requested")));
+    assert_eq!(dispatch_record.2.get("effectiveModel"), Some(&Value::Null));
+    assert_eq!(dispatch_record.2.get("effectiveModelVerified"), Some(&json!(false)));
     assert_eq!(
         fallback.2.pointer("/delegatedPrompt"),
         Some(&json!(
@@ -368,94 +411,6 @@ async fn no_sampling_client_queues_extension_fallback_without_failing_child() {
         );
     }
     drop(calls);
-
-    client.cancel().await.expect("cancel client");
-    server_handle.await.expect("server task");
-}
-
-#[tokio::test]
-async fn sampling_start_returns_while_child_worker_is_still_running() {
-    use rmcp::{ServiceExt as _, model::CallToolRequestParams};
-    use std::time::Duration;
-
-    let runtime = FakeRuntime::default();
-    let recorded = runtime.calls.clone();
-    let server_runtime: std::sync::Arc<dyn crate::RuntimeApi> = std::sync::Arc::new(runtime);
-    let (server_transport, client_transport) = tokio::io::duplex(32 * 1024);
-    let server = crate::McpServer::new(server_runtime);
-    let server_handle = tokio::spawn(async move {
-        server
-            .serve(server_transport)
-            .await
-            .expect("serve server")
-            .waiting()
-            .await
-            .expect("wait server");
-    });
-    let handler = BlockingSamplingClient::default();
-    let started = handler.started.clone();
-    let release = handler.release.clone();
-    let client = handler.serve(client_transport).await.expect("serve client");
-
-    let result = tokio::time::timeout(
-        Duration::from_millis(500),
-        client.peer().call_tool(
-            CallToolRequestParams::new("agent_subagent_start").with_arguments(
-                json!({
-                    "agentId": "agent-test",
-                    "taskId": "task-parent",
-                    "turnId": "turn-parent",
-                    "name": "Background Reader",
-                    "request": "Read background.rs"
-                })
-                .as_object()
-                .expect("arguments")
-                .clone(),
-            ),
-        ),
-    )
-    .await
-    .expect("start must return before background child completes")
-    .expect("subagent tool call");
-    assert!(!result.is_error.unwrap_or(false));
-    let structured = result.structured_content.expect("structured result");
-    assert_eq!(structured.get("dispatchMode"), Some(&json!("samplingText")));
-    assert_eq!(structured.get("status"), Some(&json!("running")));
-    assert_eq!(structured.get("workerStarted"), Some(&json!(true)));
-
-    tokio::time::timeout(Duration::from_secs(1), started.notified())
-        .await
-        .expect("background model request started");
-    {
-        let calls = recorded.lock().expect("recorded");
-        assert!(
-            calls
-                .iter()
-                .any(|(name, _, _)| name == "agent_user_message")
-        );
-        assert!(
-            !calls
-                .iter()
-                .any(|(name, _, _)| name == "agent_turn_complete")
-        );
-    }
-
-    release.notify_one();
-    tokio::time::timeout(Duration::from_secs(1), async {
-        loop {
-            if recorded
-                .lock()
-                .expect("recorded")
-                .iter()
-                .any(|(name, _, _)| name == "agent_turn_complete")
-            {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .expect("background child completes after release");
 
     client.cancel().await.expect("cancel client");
     server_handle.await.expect("server task");

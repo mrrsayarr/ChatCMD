@@ -94,6 +94,16 @@ pub trait RuntimeApi: Send + Sync {
         registration: &'a Value,
         delegated_prompt: &'a str,
     ) -> BoxFuture<'a, RuntimeResult<Value>>;
+
+    /// Persist server-owned dispatch facts (route, requested hint, verified
+    /// sampling model). Default no-op keeps stub runtimes source-compatible.
+    fn record_subagent_dispatch<'a>(
+        &'a self,
+        _child_task_id: &'a str,
+        _facts: &'a Value,
+    ) -> BoxFuture<'a, RuntimeResult<()>> {
+        Box::pin(async { Ok(()) })
+    }
 }
 
 include!("tool_args/common.rs");

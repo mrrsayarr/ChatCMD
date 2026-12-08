@@ -183,6 +183,7 @@ async fn register_with_grant(
     (registration, subagent_id)
 }
 
+mod dispatch_facts;
 mod fallback;
 mod grant_bootstrap;
 mod grants;

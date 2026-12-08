@@ -31,3 +31,34 @@ test('a completed request restores its observation context from the bound tab', 
   assert.equal(posts[0].path, `/api/local/chatgpt/bridge/${requestId}/observation`);
   assert.equal(stored[`request:${requestId}`].tabId, 7);
 });
+
+test('duplicate run admission is logged with scoped IDs and no prompt text', async () => {
+  const logs = [];
+  const sent = [];
+  const context = vm.createContext({
+    REQUEST_PREFIX: 'request:', CONVERSATION_PREFIX: 'conversation:', LOG_KEY: 'logs', MAX_LOGS: 200,
+    setTimeout, clearTimeout, AbortSignal, URL,
+    chrome: {
+      tabs: { sendMessage: async (tabId, payload) => {
+        sent.push({ tabId, payload });
+        if (payload.type === 'chatcmd-content-alive') return { ok: true, captureProtocol: 2, renderProtocol: 1, captureReady: true };
+        return { ok: true, duplicate: true };
+      } },
+      storage: { local: {
+        get: async (key) => ({ [key]: logs }),
+        set: async (values) => { logs.splice(0, logs.length, ...values.logs); },
+      } },
+    },
+    fetch: async () => { throw new Error('offline'); },
+  });
+  vm.runInContext(readFileSync(join(__dirname, 'background-io.js'), 'utf8'), context);
+  const response = await context.sendToChatGpt(42, {
+    type: 'chatcmd-chatgpt-run', requestId: 'subagent:child-1:2', submittedContent: 'SECRET PROMPT',
+  });
+  assert.equal(response.duplicate, true);
+  assert.equal(sent.find((item) => item.payload.type === 'chatcmd-chatgpt-run').payload.tabId, 42);
+  const logText = logs.map((entry) => entry.message).join('\n');
+  assert.ok(logText.includes('tabId=42') && logText.includes('requestId=subagent:child-1:2')
+    && logText.includes('subagentId=child-1') && logText.includes('attempt=2'));
+  assert.ok(!logText.includes('SECRET PROMPT'));
+});

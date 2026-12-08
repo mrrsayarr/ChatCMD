@@ -109,6 +109,7 @@ mod tests {
                 max_files_scanned: 1,
                 max_bytes_read: 100,
             }),
+            requested_model: None,
         }
     }
 

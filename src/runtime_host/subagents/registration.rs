@@ -8,6 +8,20 @@ impl RuntimeHost {
         request: &str,
         approval_grant: Option<&SubagentApprovalGrantInput>,
     ) -> RuntimeResult<Value> {
+        self.register_subagent_with_requested_model(context, name, request, approval_grant, None)
+            .await
+    }
+
+    pub(in crate::runtime_host) async fn register_subagent_with_requested_model(
+        &self,
+        context: &OperationContext,
+        name: &str,
+        request: &str,
+        approval_grant: Option<&SubagentApprovalGrantInput>,
+        requested_model: Option<&str>,
+    ) -> RuntimeResult<Value> {
+        let requested_model =
+            chatcmd_storage::subagent_dispatch::normalize_model(requested_model);
         let parent_task_id = required_context_value(context.task_id.as_deref(), "taskId")?;
         let parent_turn_id = required_context_value(context.turn_id.as_deref(), "turnId")?;
         let name = validate_text("name", name, MAX_SUBAGENT_NAME_CHARS)?;
@@ -51,6 +65,7 @@ impl RuntimeHost {
                         RuntimeError::new("storage_error", "sub-agent retry lookup failed")
                     })?
             {
+                let stored_model = self.requested_model_for_subagent(&deterministic_id).await;
                 return Ok(subagent_registration_value(
                     &deterministic_id,
                     &row.get::<Option<String>, _>("child_task_id")
@@ -58,6 +73,7 @@ impl RuntimeHost {
                     name,
                     &row.get::<String, _>("status"),
                     true,
+                    stored_model.as_deref(),
                 ));
             }
             let parent_status =
@@ -124,12 +140,14 @@ impl RuntimeHost {
             transaction.commit().await.map_err(|_| {
                 RuntimeError::new("storage_error", "sub-agent transaction commit failed")
             })?;
+            let stored_model = self.requested_model_for_subagent(&subagent_id).await;
             return Ok(subagent_registration_value(
                 &subagent_id,
                 &child_task_id,
                 name,
                 &status,
                 true,
+                stored_model.as_deref(),
             ));
         }
 
@@ -181,13 +199,28 @@ impl RuntimeHost {
                 name,
                 "pending",
             );
+            if let Some(model) = requested_model.as_deref() {
+                let facts = json!({ "requestedModel": model });
+                if let Err(error) = self
+                    .record_subagent_dispatch_facts(&deterministic_task_id, &facts)
+                    .await
+                {
+                    tracing::warn!(code = %error.code, "requested sub-agent model could not be persisted");
+                }
+            }
         }
+        let stored_model = if inserted == 0 {
+            self.requested_model_for_subagent(&deterministic_id).await
+        } else {
+            requested_model.clone()
+        };
         Ok(subagent_registration_value(
             &deterministic_id,
             &deterministic_task_id,
             name,
             &status,
             inserted == 0,
+            stored_model.as_deref(),
         ))
     }
 

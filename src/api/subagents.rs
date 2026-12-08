@@ -35,16 +35,48 @@ pub(super) async fn task_subagent_data(
             .await
             .map_err(db_problem)?;
 
-    let runs = rows
-        .iter()
-        .map(|row| {
+    let mut runs = Vec::with_capacity(rows.len());
+    for row in &rows {
             let registered = row.get::<String, _>("registered_status");
             let task_status = row.get::<Option<String>, _>("task_status");
             let status = effective_status(&registered, task_status.as_deref()).to_owned();
             let created_at = row.get::<i64, _>("created_at_ms");
             let updated_at = row.get::<i64, _>("updated_at_ms");
             let completed_at = row.get::<Option<i64>, _>("completed_at_ms");
-            json!({
+            let dispatch = chatcmd_storage::subagent_dispatch::facts_value(
+                row.get::<Option<String>, _>("dispatch_requested_model").as_deref(),
+                row.get::<Option<String>, _>("dispatch_route").as_deref(),
+                row.get::<Option<String>, _>("dispatch_effective_model").as_deref(),
+                row.get::<Option<i64>, _>("dispatch_effective_verified") == Some(1),
+            );
+            // Lifecycle `completed` alone never proves work succeeded: only an
+            // agent-declared report outcome counts, everything else is unknown.
+            let (work_outcome, work_outcome_provenance) = if status == "completed" {
+                match chatcmd_storage::subagent_report::report_page(
+                    state.repository.pool(),
+                    &row.get::<String, _>("id"),
+                    0,
+                    0,
+                )
+                .await
+                {
+                    Ok(Some(page)) if page["workOutcomeProvenance"] == "agentDeclared" => (
+                        page["workOutcome"].as_str().unwrap_or("unknown").to_owned(),
+                        "agentDeclared".to_owned(),
+                    ),
+                    Ok(Some(page)) => (
+                        "unknown".to_owned(),
+                        page["workOutcomeProvenance"]
+                            .as_str()
+                            .unwrap_or("unavailable")
+                            .to_owned(),
+                    ),
+                    _ => ("unknown".to_owned(), "unavailable".to_owned()),
+                }
+            } else {
+                ("unknown".to_owned(), "unavailable".to_owned())
+            };
+            let run = json!({
                 "id": row.get::<String, _>("id"),
                 "parentTurnId": row.get::<String, _>("parent_turn_id"),
                 "parentTaskId": row.get::<String, _>("parent_task_id"),
@@ -64,10 +96,17 @@ pub(super) async fn task_subagent_data(
                 "lastHeartbeatAtUtc": row.get::<Option<i64>, _>("last_heartbeat_at_ms").map(iso_ms),
                 "maxRuntimeMs": row.get::<i64, _>("max_runtime_ms"),
                 "startedAtUtc": row.get::<Option<i64>, _>("started_at_ms").map(iso_ms),
-                "terminalReason": row.get::<Option<String>, _>("terminal_reason")
-            })
-        })
-        .collect();
+                "terminalReason": row.get::<Option<String>, _>("terminal_reason"),
+                "requestedModel": dispatch["requestedModel"],
+                "dispatchRoute": dispatch["dispatchRoute"],
+                "dispatchMode": dispatch["dispatchMode"],
+                "effectiveModel": dispatch["effectiveModel"],
+                "effectiveModelVerified": dispatch["effectiveModelVerified"],
+                "workOutcome": work_outcome,
+                "workOutcomeProvenance": work_outcome_provenance
+            });
+            runs.push(run);
+    }
     Ok((parent, runs))
 }
 

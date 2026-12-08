@@ -1,4 +1,4 @@
-import { subagentLabel, subagentTreeRows } from './subagentPresentation';
+import { subagentFactRows, subagentLabel, subagentTreeRows } from './subagentPresentation';
 import { TurnThinkingSources } from './TurnThinkingSources';
 import { browserThinking, isBrowserEvent } from './chatGptThinking';
 import { BookOpen, Bot, CheckCircle2, ChevronDown, CircleAlert, CircleStop, Clock3, ExternalLink, FileCode2, FilePenLine, GitBranch, LoaderCircle, MessageSquareText, Search, TerminalSquare, Wrench } from 'lucide-react';
@@ -199,6 +199,10 @@ function SubagentList({ agents }: { agents: SubagentRun[] }) {
   </section>;
 }
 
+function SubagentDispatchFacts({ agent }: { agent: SubagentRun }) {
+  return <>{subagentFactRows(agent).map((fact) => <small className="turn-subagent-fact" key={fact.key}>{fact.label}: {fact.value}</small>)}</>;
+}
+
 function SubagentItem({ agent }: { agent: SubagentRun }) {
   const [previewOpen, setPreviewOpen] = useState(false);
   const pending = agent.status === 'pending';
@@ -208,14 +212,15 @@ function SubagentItem({ agent }: { agent: SubagentRun }) {
   const timedOut = agent.status === 'timedOut';
   const statusLabel = pending ? tr('Waiting to start') : running ? tr('Running') : agent.status === 'completed' ? tr('Done') : agent.status === 'stopped' ? tr('Stopped') : agent.status === 'interrupted' ? tr('Interrupted') : timedOut ? tr('Timed out') : failed ? tr('Failed') : agent.status;
   const statusDetail = subagentStatusText(agent, statusLabel);
+  const factsText = subagentFactRows(agent).map((fact) => `${fact.label}: ${fact.value}`).join(' · ');
   const content = <>
     <span className={`turn-subagent-state ${agent.status}`} aria-hidden="true">{pending ? <Clock3 /> : running ? <LoaderCircle className="spin" /> : stopped ? <CircleStop /> : failed || timedOut || agent.status === 'interrupted' ? <CircleAlert /> : <CheckCircle2 />}</span>
-    <span className="turn-subagent-copy"><strong>{agent.name}</strong><small title={agent.terminalReason}>{statusDetail}</small></span>
+    <span className="turn-subagent-copy"><strong>{agent.name}</strong><small title={agent.terminalReason}>{statusDetail}</small><SubagentDispatchFacts agent={agent} /></span>
     {agent.taskId && <MessageSquareText className="turn-subagent-open" aria-hidden="true" />}
   </>;
-  if (!agent.taskId) return <div className={`turn-subagent ${agent.status}`} aria-label={`${agent.name} - ${statusLabel}`}>{content}</div>;
+  if (!agent.taskId) return <div className={`turn-subagent ${agent.status}`} aria-label={`${agent.name} - ${statusLabel} - ${factsText}`}>{content}</div>;
   return <>
-    <button type="button" className={`turn-subagent ${agent.status}`} onClick={() => setPreviewOpen(true)} aria-haspopup="dialog" aria-label={`${agent.name} - ${statusLabel} - ${subagentLabel('preview')}`}>{content}</button>
+    <button type="button" className={`turn-subagent ${agent.status}`} onClick={() => setPreviewOpen(true)} aria-haspopup="dialog" aria-label={`${agent.name} - ${statusLabel} - ${factsText} - ${subagentLabel('preview')}`}>{content}</button>
     {previewOpen && <SubagentPreviewModal agent={agent} statusDetail={statusDetail} close={() => setPreviewOpen(false)} />}
   </>;
 }
@@ -249,6 +254,7 @@ function SubagentPreviewModal({ agent, statusDetail, close }: { agent: SubagentR
 
   return <Modal className="subagent-preview-modal" title={agent.name} description={statusDetail} close={close}>
     <div className="subagent-preview-body">
+      <span className="turn-subagent-copy"><SubagentDispatchFacts agent={agent} /></span>
       {previewLoading && !preview
         ? <div className="subagent-preview-state" role="status"><LoaderCircle className="spin" aria-hidden="true" /><span>{tr('Loading…')}</span></div>
         : previewError && !preview

@@ -35,6 +35,7 @@ pub(super) async fn dispatch_registered_subagent(
     let child_task_id = required_child_task_id(&registration)?.to_owned();
     let name = required_string(&registration, "name")?.to_owned();
     let marker = required_string(&registration, "delegationMarker")?.to_owned();
+    let requested_model = requested_model(&registration);
     let duplicate_registration = registration
         .get("duplicate")
         .and_then(Value::as_bool)
@@ -45,43 +46,17 @@ pub(super) async fn dispatch_registered_subagent(
         .unwrap_or("pending")
         .to_owned();
     if duplicate_registration && registered_status != "pending" {
-        return Ok(enrich_registration(
-            registration,
-            json!({
-                "dispatchMode": "existing",
-                "workerStarted": false,
-                "status": registered_status,
-                "instruction": "This delegated child already exists for the same parent turn, name, and request. Do not create another child."
-            }),
-        ));
+        return Ok(dispatch_response(registration, &requested_model, "existing", json!({ "workerStarted": false, "status": registered_status, "instruction": "This delegated child already exists for the same parent turn, name, and request. Do not create another child." })));
     }
-    let delegated_prompt = format!(
-        "{}
-
-{}",
-        request.trim(),
-        marker
-    );
-    let sampling = peer
-        .peer_info()
-        .is_some_and(|info| info.capabilities.sampling.is_some());
+    let delegated_prompt = format!("{}\n\n{}", request.trim(), marker);
+    let sampling = peer.peer_info().is_some_and(|info| info.capabilities.sampling.is_some());
 
     if !sampling {
         let fallback = runtime
             .request_subagent_fallback(&parent_context, &registration, &delegated_prompt)
             .await?;
-        return Ok(enrich_registration(
-            registration,
-            json!({
-                "dispatchMode": "extensionFallback",
-                "nativeDelegationRequired": false,
-                "status": "pending",
-                "workerStarted": false,
-                "fallbackRequested": true,
-                "fallbackAttempt": fallback.get("attempt").cloned().unwrap_or(Value::Null),
-                "instruction": "ChatCMD queued this child for the ChatGPT browser extension. Do not duplicate the delegated work in the parent. Call agent_subagent_wait until the child finishes or the fallback exhausts its retries."
-            }),
-        ));
+        record_dispatch(&runtime, &child_task_id, &requested_model, "extensionFallback", &None).await;
+        return Ok(dispatch_response(registration, &requested_model, "extensionFallback", json!({ "nativeDelegationRequired": false, "status": "pending", "workerStarted": false, "fallbackRequested": true, "fallbackAttempt": fallback.get("attempt").cloned().unwrap_or(Value::Null), "instruction": "ChatCMD queued this child for the ChatGPT browser extension. Do not duplicate the delegated work in the parent. Call agent_subagent_wait until the child finishes or the fallback exhausts its retries." })));
     }
 
     let turn_id = format!("turn-{subagent_id}");
@@ -113,15 +88,7 @@ pub(super) async fn dispatch_registered_subagent(
     };
     if duplicate_registration && child_sync.get("duplicate").and_then(Value::as_bool) == Some(true)
     {
-        return Ok(enrich_registration(
-            registration,
-            json!({
-                "dispatchMode": "existing",
-                "workerStarted": false,
-                "status": "running",
-                "instruction": "An existing worker already claimed this child. Do not start a duplicate worker."
-            }),
-        ));
+        return Ok(dispatch_response(registration, &requested_model, "existing", json!({ "workerStarted": false, "status": "running", "instruction": "An existing worker already claimed this child. Do not start a duplicate worker." })));
     }
 
     let tools = tools
@@ -142,15 +109,8 @@ pub(super) async fn dispatch_registered_subagent(
     } else {
         "samplingText"
     };
-    let response = enrich_registration(
-        registration,
-        json!({
-            "dispatchMode": dispatch_mode,
-            "nativeDelegationRequired": false,
-            "status": "running",
-            "workerStarted": true
-        }),
-    );
+    record_dispatch(&runtime, &child_task_id, &requested_model, dispatch_mode, &None).await;
+    let response = dispatch_response(registration, &requested_model, dispatch_mode, json!({ "nativeDelegationRequired": false, "status": "running", "workerStarted": true }));
 
     let request = request.trim().to_owned();
     tokio::spawn(async move {
@@ -227,7 +187,9 @@ async fn run_claimed_sampling_subagent(
     };
 
     match result {
-        Ok(final_text) if !final_text.trim().is_empty() => {
+        Ok((final_text, effective_model)) if !final_text.trim().is_empty() => {
+            tracing::info!(child_task_id, effective_model = ?effective_model, effective_model_verified = effective_model.is_some(), "subagent sampling finished");
+            record_dispatch(&runtime, &child_task_id, &None, if peer.supports_sampling_tools() { "samplingTools" } else { "samplingText" }, &effective_model).await;
             let completion_context = child_context(
                 &parent_context,
                 &child_task_id,
@@ -271,12 +233,13 @@ async fn run_tool_sampling(
     name: &str,
     request: &str,
     tools: &[Tool],
-) -> RuntimeResult<String> {
+) -> RuntimeResult<(String, Option<String>)> {
     let allowed = tools
         .iter()
         .map(|tool| tool.name.to_string())
         .collect::<HashSet<_>>();
     let mut messages = vec![SamplingMessage::user_text(request.trim())];
+    let mut effective_slot: Option<String> = None;
     let system_prompt = child_system_prompt(name, false, tools);
 
     for round in 0..MAX_ROUNDS {
@@ -290,6 +253,7 @@ async fn run_tool_sampling(
                 format!("child model request failed: {error}"),
             )
         })?;
+        note_sampled_model(&mut effective_slot, &sampled.model);
         let message = sampled.message.clone();
         let text = message_text(&message);
         let tool_uses = message
@@ -306,7 +270,7 @@ async fn run_tool_sampling(
                     "child model ended without a final response",
                 ));
             }
-            return Ok(limit_text(&text, MAX_FINAL_CHARS));
+            return Ok((limit_text(&text, MAX_FINAL_CHARS), effective_slot.filter(|model| !model.is_empty())));
         }
 
         if !text.trim().is_empty() {
@@ -367,11 +331,12 @@ async fn run_text_sampling(
     name: &str,
     request: &str,
     tools: &[Tool],
-) -> RuntimeResult<String> {
+) -> RuntimeResult<(String, Option<String>)> {
     let allowed = text_protocol_tool_names(tools)
         .into_iter()
         .collect::<HashSet<_>>();
     let mut messages = vec![SamplingMessage::user_text(request.trim())];
+    let mut effective_slot: Option<String> = None;
     let system_prompt = child_system_prompt(name, true, tools);
 
     for round in 0..MAX_ROUNDS {
@@ -387,11 +352,12 @@ async fn run_text_sampling(
                     format!("child model request failed: {error}"),
                 )
             })?;
+        note_sampled_model(&mut effective_slot, &sampled.model);
         let text = message_text(&sampled.message);
         messages.push(sampled.message);
         let action = parse_text_action(&text)?;
         match action {
-            TextAction::Final(final_text) => return Ok(limit_text(&final_text, MAX_FINAL_CHARS)),
+            TextAction::Final(final_text) => return Ok((limit_text(&final_text, MAX_FINAL_CHARS), effective_slot.filter(|model| !model.is_empty()))),
             TextAction::Tool { name, arguments } => {
                 if !allowed.contains(&name) {
                     messages.push(SamplingMessage::user_text(format!(
@@ -475,6 +441,42 @@ async fn save_progress(
         )
         .await
         .map(|_| ())
+}
+
+async fn record_dispatch(runtime: &Arc<dyn RuntimeApi>, child_task_id: &str, requested_model: &Option<String>, route: &str, effective_model: &Option<String>) {
+    let facts = json!({ "requestedModel": requested_model, "dispatchRoute": route, "dispatchMode": route, "effectiveModel": effective_model, "effectiveModelVerified": effective_model.is_some() });
+    if let Err(error) = runtime.record_subagent_dispatch(child_task_id, &facts).await {
+        tracing::warn!(child_task_id, code = %error.code, "subagent dispatch facts could not be persisted");
+    }
+}
+
+fn requested_model(registration: &Value) -> Option<String> {
+    ["requestedModel", "model"]
+        .iter()
+        .find_map(|key| registration.get(*key).and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(ToOwned::to_owned)
+}
+
+fn dispatch_response(registration: Value, requested_model: &Option<String>, route: &str, mut fields: Value) -> Value {
+    if let Some(object) = fields.as_object_mut() {
+        object.extend(json!({ "requestedModel": requested_model, "dispatchMode": route, "dispatchRoute": route, "effectiveModel": null, "effectiveModelVerified": false }).as_object().expect("static object").clone());
+    }
+    enrich_registration(registration, fields)
+}
+
+fn note_sampled_model(slot: &mut Option<String>, sampled_model: &str) {
+    let model = sampled_model.trim();
+    if model.is_empty() {
+        return;
+    }
+    // An empty-string slot marks conflicting host reports: the effective model stays unknown.
+    match slot {
+        None => *slot = Some(model.to_owned()),
+        Some(current) if current.as_str() == model => {}
+        _ => *slot = Some(String::new()),
+    }
 }
 
 fn child_context(

@@ -4,7 +4,7 @@ import { createPortal } from 'react-dom';
 import { api } from '../api';
 import { chatGptExtensionAvailable, chatGptExtensionStatus, closeChatGptConversationTab, dispatchChatGptRequest, focusChatGptConversationTab, openChatGptConversationTab, reconcileChatGptRequest, recoverChatGptIdentity, stopChatGptRequest } from '../chatgptBridge';
 import { Modal } from '../components';
-import { tr } from '../i18n';
+import { tr, useAppLanguage } from '../i18n';
 import { canonicalProjectPath } from '../tasks/workspaceProjects';
 import { useLoad } from '../useLoad';
 import { ChatGptMessageQueuePanel, type ChatGptQueueMode } from './ChatGptMessageQueue';
@@ -14,11 +14,19 @@ import { CompactAction, CompactStatusCard } from './compact/CompactControls';
 import { useCompact } from './compact/CompactProvider';
 import { useCompactBridgeSync } from './compact/useCompactBridgeSync';
 import { compactText } from './compact/copy';
-import { prepareChatGptMessage } from './messageAttachments';
+import { authoritativeProjectFolder as resolveAuthoritativeProjectFolder, prepareChatGptMessage } from './messageAttachments';
 import { fileAttachmentPayloads, messageContentWithTextAttachments, textAttachmentFromPaste, type ChatGptTextAttachment } from './pasteAttachments';
 const DEFAULT_MODEL = 'Auto';
 
 export function ChatGptTaskComposer({ taskId }: { taskId: string }) {
+  const language = useAppLanguage();
+  const projectScopeCopy = language === 'vi' ? {
+    boundFolder: (folder: string) => `Task này đã gắn với ${folder}. Không thể thay đổi thư mục cho task này.`,
+    queueBlocked: 'Hãy gửi trực tiếp trước để gắn thư mục dự án đã đính kèm, hoặc bỏ đính kèm trước khi xếp hàng tin nhắn.',
+  } : {
+    boundFolder: (folder: string) => `This task is already bound to ${folder}. It cannot be changed for this task.`,
+    queueBlocked: 'Send directly first to bind the attached project folder, or remove it before queueing a message.',
+  };
   const bridge = useLoad(() => api.chatGptBridge(taskId), [taskId]);
   const reloadBridge = bridge.refresh;
   const compact = useCompact();
@@ -44,6 +52,17 @@ export function ChatGptTaskComposer({ taskId }: { taskId: string }) {
   const [folderMenuOpen, setFolderMenuOpen] = useState(false);
   const [folderPicking, setFolderPicking] = useState(false);
   const attachedPlugin = enabledAgents.find((agent) => agent.id === attachedAgentId);
+  const taskProjectFolder = bridge.data?.projectFolder?.trim() || '';
+  const effectiveProjectFolder = resolveAuthoritativeProjectFolder(taskProjectFolder, attachedProjectFolder);
+  const projectFolderLocked = Boolean(taskProjectFolder);
+  const queueBlockedByUnboundProjectAttachment = Boolean(attachedProjectFolder.trim() && !taskProjectFolder);
+  // A task already bound to a project folder cannot switch to an attached
+  // alternate: never display or keep a per-message selection for it.
+  useEffect(() => {
+    if (!taskProjectFolder) return;
+    setAttachedProjectFolder('');
+    setFolderMenuOpen(false);
+  }, [taskProjectFolder]);
   const previousExtensionReady = useRef<boolean | null>(null);
   const resumeCompact = compact?.resume;
   useEffect(() => {
@@ -116,7 +135,15 @@ export function ChatGptTaskComposer({ taskId }: { taskId: string }) {
   }, [taskId, bridge.data?.latestRequestId, bridge.data?.latestSubmittedContent, bridge.data?.conversationId, conversationUrl, compactPaused, reloadBridge]);
   const prepareMessage = (message: string) => prepareChatGptMessage(message, {
     pluginName: attachedPlugin?.name,
-    projectFolder: attachedProjectFolder,
+    projectFolder: effectiveProjectFolder,
+  });
+  // Queued messages are stored as plain content with no structured project
+  // folder, so an unbound per-message attachment must never be embedded in
+  // queued text where it would imply an assignment the server cannot make.
+  // Only an already-bound folder (the task's existing scope) may appear.
+  const prepareQueuedMessage = (message: string) => prepareChatGptMessage(message, {
+    pluginName: attachedPlugin?.name,
+    projectFolder: taskProjectFolder,
   });
   const clearAttachments = () => {
     setAttachedAgentId('');
@@ -131,7 +158,7 @@ export function ChatGptTaskComposer({ taskId }: { taskId: string }) {
     setTextAttachments((current) => [...current, attachment]);
   };
   const pickFolder = async () => {
-    if (busy || folderPicking) return;
+    if (busy || folderPicking || projectFolderLocked) return;
     setFolderPicking(true); setError('');
     try {
       const result = await api.pickProjectFolder();
@@ -144,7 +171,7 @@ export function ChatGptTaskComposer({ taskId }: { taskId: string }) {
     } finally { setFolderPicking(false); }
   };
 
-  const sendContent = async (message: string, clearComposer = true, fileAttachments: ChatGptTextAttachment[] = []): Promise<boolean> => {
+  const sendContent = async (message: string, clearComposer = true, fileAttachments: ChatGptTextAttachment[] = [], projectFolder = ''): Promise<boolean> => {
     if (!bridge.data || busy || compact?.isBlocked() || bridgeSync) return false;
     setBusy(true); setError('');
     try {
@@ -157,7 +184,8 @@ export function ChatGptTaskComposer({ taskId }: { taskId: string }) {
       if (!status.conversationTabOpen) throw new Error(tr('This conversation’s ChatGPT tab is no longer open. Reopen the ChatGPT conversation and try again.'));
       if (!status.conversationReady) throw new Error(tr('ChatGPT is not ready for another message yet.'));
       if (compact?.isBlocked() || bridgeSync) return false;
-      const request = await api.sendChatGptMessage(taskId, { model: DEFAULT_MODEL, content: message });
+      const structuredProjectFolder = projectFolder.trim();
+      const request = await api.sendChatGptMessage(taskId, structuredProjectFolder ? { model: DEFAULT_MODEL, content: message, projectFolder: structuredProjectFolder } : { model: DEFAULT_MODEL, content: message });
       await dispatchChatGptRequest({ requestId: request.id, submittedContent: request.submittedContent, model: request.model, conversationUrl, attachments: fileAttachmentPayloads(fileAttachments) });
       const latest = await waitForDispatchState(request.id);
       if (latest.status === 'failed') throw new Error(latest.errorMessage || tr('Could not send the message to ChatGPT.'));
@@ -174,7 +202,7 @@ export function ChatGptTaskComposer({ taskId }: { taskId: string }) {
     event.preventDefault();
     const message = messageContentWithTextAttachments(content, textAttachments);
     if (!message || busy || active || compactPaused || bridgeSync || extensionReady !== true || chatGptTabOpen !== true || chatGptReady !== true || !bridge.data) return;
-    const sent = await sendContent(prepareMessage(message), true, textAttachments);
+    const sent = await sendContent(prepareMessage(message), true, textAttachments, effectiveProjectFolder);
     if (sent) {
       clearAttachments();
       setTextAttachments([]);
@@ -242,13 +270,14 @@ export function ChatGptTaskComposer({ taskId }: { taskId: string }) {
       paused={compactPaused || bridgeSync}
       canAutoSend={!compactPaused && !bridgeSync && !active && !busy && extensionReady === true && chatGptTabOpen === true && chatGptReady === true}
       onAutoSend={(message) => sendContent(message, false)}
-      prepareMessage={prepareMessage}
+      prepareMessage={prepareQueuedMessage}
       onMessageCreated={clearAttachments}
     />
     <form className="chatgpt-composer" hidden={!conversationUrl} onSubmit={(event) => void send(event)}>
-      {(attachedPlugin || attachedProjectFolder || textAttachments.length > 0) && <div className="chatgpt-message-attachments" aria-label={tr('Attachments for the next message')}>
+      {(taskProjectFolder || attachedPlugin || attachedProjectFolder || textAttachments.length > 0) && <div className="chatgpt-message-attachments" aria-label={tr('Attachments for the next message')}>
+        {taskProjectFolder && <span title={taskProjectFolder}><FolderOpen />{tr('Project folder')}: {taskProjectFolder}</span>}
         {attachedPlugin && <span><PlugZap />@{attachedPlugin.name}<button type="button" aria-label={tr('Remove attached plugin')} onClick={() => setAttachedAgentId('')}><X /></button></span>}
-        {attachedProjectFolder && <span title={attachedProjectFolder}><FolderOpen />{attachedProjectFolder}<button type="button" aria-label={tr('Remove attached project')} onClick={() => setAttachedProjectFolder('')}><X /></button></span>}
+        {attachedProjectFolder && !taskProjectFolder && <span title={attachedProjectFolder}><FolderOpen />{attachedProjectFolder}<button type="button" aria-label={tr('Remove attached project')} onClick={() => setAttachedProjectFolder('')}><X /></button></span>}
         {textAttachments.map((attachment) => <ChatGptAttachmentPreview key={attachment.id} attachment={attachment} onRemove={() => setTextAttachments((current) => current.filter((item) => item.id !== attachment.id))} />)}
       </div>}
       <div className="chatgpt-composer-row">
@@ -271,15 +300,15 @@ export function ChatGptTaskComposer({ taskId }: { taskId: string }) {
       <div className="chatgpt-composer-meta chatgpt-composer-actions">
         <button type="button" onClick={() => void closeTab()} disabled={busy || compactPaused || bridgeSync}>{tr('Close this tab')}</button><span aria-hidden="true">|</span>
         <button type="button" onClick={() => void focusTab()} disabled={busy || compactPaused || bridgeSync}>{tr('Change model')}</button><span aria-hidden="true">|</span>
-        <button type="button" onClick={() => setQueueMode('queued')} disabled={busy || compactPaused || bridgeSync}>{tr('Queue another message')}</button><span aria-hidden="true">|</span>
-        <button type="button" onClick={() => setQueueMode('immediate')} disabled={busy || compactPaused || bridgeSync}>{tr('Send immediate message')}</button><span aria-hidden="true">|</span>
-        <button type="button" onClick={() => { setFolderMenuOpen(true); void projects.reload(); }} disabled={busy || compactPaused || bridgeSync}>{tr('Attach project')}</button><span aria-hidden="true">|</span>
+        <button type="button" onClick={() => setQueueMode('queued')} disabled={busy || compactPaused || bridgeSync || queueBlockedByUnboundProjectAttachment} title={queueBlockedByUnboundProjectAttachment ? projectScopeCopy.queueBlocked : undefined}>{tr('Queue another message')}</button><span aria-hidden="true">|</span>
+        <button type="button" onClick={() => setQueueMode('immediate')} disabled={busy || compactPaused || bridgeSync || queueBlockedByUnboundProjectAttachment} title={queueBlockedByUnboundProjectAttachment ? projectScopeCopy.queueBlocked : undefined}>{tr('Send immediate message')}</button><span aria-hidden="true">|</span>
+        <button type="button" onClick={() => { setFolderMenuOpen(true); void projects.reload(); }} disabled={busy || compactPaused || bridgeSync || projectFolderLocked} title={projectFolderLocked ? projectScopeCopy.boundFolder(taskProjectFolder) : undefined}>{tr('Attach project')}</button><span aria-hidden="true">|</span>
         <button type="button" onClick={() => { setPluginMenuOpen(true); void agents.reload(); }} disabled={busy || compactPaused || bridgeSync}>{tr('Attach plugin')}</button>
         <span aria-hidden="true">|</span><CompactAction disabled={busy || bridgeSync || !conversationUrl} />
       </div>
       {error && <p className="chatgpt-form-error" role="alert"><CircleAlert />{error}</p>}
     </form>
-    {folderMenuOpen && createPortal(<Modal className="workspace-folder-modal" title={tr('Choose project folder')} description={tr('Choose a saved project or open the folder picker on this computer.')} close={() => !folderPicking && setFolderMenuOpen(false)}><div className="workspace-folder-choices"><div className="workspace-folder-project-list">{projects.loading ? <p className="workspace-folder-empty"><LoaderCircle className="spin" /> {tr('Loading projects…')}</p> : projects.data?.length ? projects.data.map((project) => <button className={`workspace-folder-project ${canonicalProjectPath(attachedProjectFolder) === canonicalProjectPath(project.path) ? 'selected' : ''}`} type="button" onClick={() => { setAttachedProjectFolder(project.path); setFolderMenuOpen(false); }} key={project.id}><strong>{project.name}</strong><small>{project.path}</small></button>) : <p className="workspace-folder-empty">{projects.error || tr('No saved projects yet.')}</p>}</div><button className="workspace-folder-browse" type="button" onClick={() => void pickFolder()} disabled={folderPicking}>{folderPicking ? <LoaderCircle className="spin" /> : <FolderOpen />}<span><strong>{tr('Choose folder')}</strong><small>{tr('Open the folder picker on this computer')}</small></span></button></div></Modal>, document.body)}
+    {folderMenuOpen && !projectFolderLocked && createPortal(<Modal className="workspace-folder-modal" title={tr('Choose project folder')} description={tr('Choose a saved project or open the folder picker on this computer.')} close={() => !folderPicking && setFolderMenuOpen(false)}><div className="workspace-folder-choices"><div className="workspace-folder-project-list">{projects.loading ? <p className="workspace-folder-empty"><LoaderCircle className="spin" /> {tr('Loading projects…')}</p> : projects.data?.length ? projects.data.map((project) => <button className={`workspace-folder-project ${canonicalProjectPath(attachedProjectFolder) === canonicalProjectPath(project.path) ? 'selected' : ''}`} type="button" onClick={() => { setAttachedProjectFolder(project.path); setFolderMenuOpen(false); }} key={project.id}><strong>{project.name}</strong><small>{project.path}</small></button>) : <p className="workspace-folder-empty">{projects.error || tr('No saved projects yet.')}</p>}</div><button className="workspace-folder-browse" type="button" onClick={() => void pickFolder()} disabled={folderPicking}>{folderPicking ? <LoaderCircle className="spin" /> : <FolderOpen />}<span><strong>{tr('Choose folder')}</strong><small>{tr('Open the folder picker on this computer')}</small></span></button></div></Modal>, document.body)}
     {pluginMenuOpen && createPortal(<Modal className="workspace-folder-modal" title={tr('Choose plugin')} description={tr('The selected plugin applies only to the next message.')} close={() => setPluginMenuOpen(false)}><div className="workspace-folder-choices"><div className="workspace-folder-project-list">{agents.loading ? <p className="workspace-folder-empty"><LoaderCircle className="spin" /> {tr('Loading plugins…')}</p> : enabledAgents.length ? enabledAgents.map((agent) => <button className={`workspace-folder-project ${attachedAgentId === agent.id ? 'selected' : ''}`} type="button" onClick={() => { setAttachedAgentId(agent.id); setPluginMenuOpen(false); }} key={agent.id}><strong>@{agent.name}</strong><small>{tr('Plugin enabled')}</small></button>) : <p className="workspace-folder-empty">{agents.error || tr('No enabled plugins.')}</p>}</div></div></Modal>, document.body)}
   </>;
 }

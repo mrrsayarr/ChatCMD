@@ -469,11 +469,12 @@ impl RuntimeHost {
                 self.ensure_user_message_synced(&context).await?;
                 let input: SubagentStartInput = parse(arguments)?;
                 super::subagent_contract::validate_delegation_contract(&input)?;
-                self.register_subagent(
+                self.register_subagent_with_requested_model(
                     &context,
                     &input.name,
                     &input.request,
                     input.approval_grant.as_ref(),
+                    input.requested_model.as_deref(),
                 )
                 .await
             }

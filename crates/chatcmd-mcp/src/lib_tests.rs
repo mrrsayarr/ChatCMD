@@ -367,6 +367,8 @@ fn canonical_manifest_has_schema_for_every_tool() {
     }
 }
 
+#[path = "lib_tests/apply_edits_tests.rs"]
+mod apply_edits_tests;
 #[path = "lib_tests/http_contract_tests.rs"]
 mod http_contract_tests;
 #[path = "lib_tests/result_contract_tests.rs"]

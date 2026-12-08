@@ -126,6 +126,140 @@ test('a stale request slot does not block a new run once the composer is idle', 
   await Promise.resolve();
 });
 
+test('duplicate admission of the active request is acknowledged without a second prompt submission', async () => {
+  const context = loadBridge();
+  context.__diag = [];
+  context.console = { warn: (...args) => context.__diag.push(args), log() {}, error() {}, info() {} };
+  vm.runInContext(`
+    globalThis.__now = 10_000;
+    Date.now = () => globalThis.__now;
+    findComposer = () => ({});
+    globalThis.__runs = 0;
+    globalThis.__stops = 0;
+    runRequest = () => { globalThis.__runs += 1; return new Promise(() => {}); };
+  `, context);
+  const sendRun = (at) => {
+    vm.runInContext(`globalThis.__now = ${at};`, context);
+    let response;
+    context.__messageListener(
+      { type: 'chatcmd-chatgpt-run', requestId: 'subagent:child-1:2', submittedContent: 'SECRET PROMPT', tabId: 42 },
+      null, (value) => { response = value; });
+    return response;
+  };
+  assert.equal(sendRun(10_000).ok, true);
+  vm.runInContext("activeRequest.observer = { active: true, stop() { globalThis.__stops += 1; } };", context);
+  context.__stopButton = {}; // Generating: a duplicate must not be turned away by the ready gate.
+  const withinWindow = sendRun(10_100);
+  const afterWindow = sendRun(20_000);
+  assert.equal(withinWindow.ok, true);
+  assert.equal(withinWindow.duplicate, true);
+  assert.equal(afterWindow.ok, true);
+  assert.equal(afterWindow.duplicate, true);
+  assert.equal(context.__runs, 1);
+  assert.equal(context.__stops, 0);
+  assert.equal(vm.runInContext('activeRequest.startedAt', context), 10_000);
+  const diagnostics = JSON.stringify(context.__diag);
+  assert.ok(diagnostics.includes('child-1') && diagnostics.includes('42') && diagnostics.includes('subagent:child-1:2'));
+  assert.ok(!diagnostics.includes('SECRET PROMPT'));
+});
+
+test('a distinct request cannot steal an active tab slot, but a terminal stale slot recovers', async () => {
+  const context = loadBridge();
+  vm.runInContext(`
+    globalThis.__now = 10_000;
+    Date.now = () => globalThis.__now;
+    findComposer = () => ({});
+    globalThis.__runs = 0;
+    globalThis.__stops = 0;
+    runRequest = () => { globalThis.__runs += 1; return new Promise(() => {}); };
+  `, context);
+  const sendRun = (requestId, at) => {
+    vm.runInContext(`globalThis.__now = ${at};`, context);
+    let response;
+    context.__messageListener({ type: 'chatcmd-chatgpt-run', requestId, submittedContent: 'PROMPT' }, null, (value) => { response = value; });
+    return response;
+  };
+  assert.equal(sendRun('request-1', 10_000).ok, true);
+  vm.runInContext("activeRequest.observer = { active: true, stop() { globalThis.__stops += 1; }, finish() {} };", context);
+  const distinct = sendRun('request-2', 70_000);
+  assert.equal(distinct.ok, false);
+  assert.match(distinct.error, /đang xử lý một yêu cầu khác/);
+  assert.equal(context.__runs, 1);
+  assert.equal(context.__stops, 0);
+  assert.equal(vm.runInContext('activeRequest.id', context), 'request-1');
+  vm.runInContext('activeRequest.resultReported = true;', context);
+  assert.equal(sendRun('request-3', 71_000).ok, true);
+  assert.equal(context.__runs, 2);
+  assert.equal(vm.runInContext('activeRequest.id', context), 'request-3');
+});
+
+test('delayed model selection keeps live runner ownership past the legacy stale threshold', async () => {
+  const context = loadBridge();
+  vm.runInContext(`
+    globalThis.__now = 10_000;
+    Date.now = () => globalThis.__now;
+    findComposer = () => ({});
+    globalThis.__modelCalls = [];
+    globalThis.__modelReleases = [];
+    globalThis.__submitCalls = 0;
+    globalThis.__results = [];
+    globalThis.__stops = 0;
+    waitForComposer = async () => ({});
+    selectModel = async (model) => {
+      globalThis.__modelCalls.push(model);
+      await new Promise((resolve) => { globalThis.__modelReleases.push(resolve); });
+    };
+    globalThis.ChatCmdObserver = { create: () => ({ active: true, scan() {}, bind: async () => true,
+      stop() { globalThis.__stops += 1; }, finish() {} }) };
+    submitPrompt = async () => { globalThis.__submitCalls += 1; };
+    waitForConversationIdentity = async () => ({ conversationId: 'conv-1', conversationUrl: 'https://chatgpt.com/c/conv-1' });
+    waitForAssistant = async () => 'ANSWER';
+    progress = async () => ({ ok: true });
+    reportRequestResult = async (payload) => { globalThis.__results.push(payload); };
+  `, context);
+  const flush = async () => { for (let i = 0; i < 5; i += 1) await new Promise((resolve) => setImmediate(resolve)); };
+  const sendRun = (requestId) => {
+    let response;
+    context.__messageListener(
+      { type: 'chatcmd-chatgpt-run', requestId, model: 'GPT-X', submittedContent: 'PROMPT', attachments: [] },
+      null, (value) => { response = value; });
+    return response;
+  };
+  assert.equal(sendRun('request-1').ok, true);
+  await flush();
+  assert.deepEqual(Array.from(context.__modelCalls), ['GPT-X']);
+  assert.equal(vm.runInContext('activeRequest?.observer', context), undefined);
+  vm.runInContext('globalThis.__now = 20_000;', context);
+  const distinct = sendRun('request-2');
+  assert.equal(distinct.ok, false);
+  assert.match(distinct.error, /đang xử lý một yêu cầu khác/);
+  assert.equal(vm.runInContext('activeRequest.id', context), 'request-1');
+  assert.equal(context.__modelCalls.length, 1);
+  assert.equal(context.__stops, 0);
+  context.__modelReleases[0]();
+  await flush();
+  assert.equal(context.__submitCalls, 1);
+  assert.equal(context.__results.length, 1);
+  assert.equal(context.__results[0].requestId, 'request-1');
+  assert.equal(context.__results[0].status, 'completed');
+  assert.equal(vm.runInContext('activeRequest', context), null);
+});
+
+test('a request superseded after observer creation does not submit its prompt', async () => {
+  const context = loadBridge();
+  prepareMonitor(context, { known: true, running: true, stopRequested: false, hasFinalResponse: false, active: true }, { text: '' });
+  vm.runInContext(`
+    globalThis.ChatCmdObserver = { create: () => {
+      activeRequest = { id: 'request-2', stopRequested: false, retryCount: 0, resultReported: false, startedAt: Date.now() };
+      return { active: true, scan() {}, bind: async () => true };
+    } };
+    waitForComposer = async () => ({});
+    selectModel = async () => {};
+  `, context);
+  await vm.runInContext("runRequest({ requestId: 'request-1', submittedContent: 'OLD PROMPT', attachments: [] })", context);
+  assert.equal(context.__submitCalls, 0);
+});
+
 test('a superseded request monitor exits instead of touching the newer request', async () => {
   const context = loadBridge();
   prepareMonitor(context, { known: true, running: true, stopRequested: false, hasFinalResponse: false, active: true }, { text: '' });

@@ -25,10 +25,15 @@ pub async fn descendant_runs(
         COALESCE(r.terminal_reason,CASE WHEN r.status='failed' THEN r.fallback_error END) AS terminal_reason,
         t.status AS task_status,p.title AS parent_name,
         r.requested_approval_grant_json IS NOT NULL AS approval_grant_requested,
-        json_extract(g.payload_json,'$.subagentApproval') AS approval_grant_json
+        json_extract(g.payload_json,'$.subagentApproval') AS approval_grant_json,
+        json_extract(f.payload_json,'$.requestedModel') AS dispatch_requested_model,
+        json_extract(f.payload_json,'$.dispatchRoute') AS dispatch_route,
+        json_extract(f.payload_json,'$.effectiveModel') AS dispatch_effective_model,
+        json_extract(f.payload_json,'$.effectiveModelVerified') AS dispatch_effective_verified
         FROM descendants d JOIN subagent_runs r ON r.id=d.id
         LEFT JOIN tasks t ON t.id=r.child_task_id LEFT JOIN tasks p ON p.id=r.parent_task_id
         LEFT JOIN timeline_events g ON g.event_id='subagent-grant:'||r.id||':'||r.attempt AND g.task_id=r.child_task_id AND g.actor='system' AND g.kind='status'
+        LEFT JOIN timeline_events f ON f.event_id='subagent-dispatch:'||r.id AND f.task_id=r.child_task_id AND f.actor='system' AND f.kind='status'
         WHERE (? IS NULL OR d.root_turn_id=?) ORDER BY r.created_at_ms,r.id");
     sqlx::query(&sql)
         .bind(task_id)

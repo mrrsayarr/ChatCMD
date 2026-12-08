@@ -461,6 +461,7 @@ impl RuntimeApi for RuntimeHost {
                 .await
         })
     }
+    fn record_subagent_dispatch<'a>(&'a self, child_task_id: &'a str, facts: &'a Value) -> BoxFuture<'a, RuntimeResult<()>> { Box::pin(async move { self.record_subagent_dispatch_facts(child_task_id, facts).await }) }
 }
 
 pub(super) fn parse<T: DeserializeOwned>(value: Value) -> RuntimeResult<T> {

@@ -95,6 +95,11 @@ impl RuntimeHost {
         let Some(mut task) = self.repository.task(task_id).await.map_err(storage_error)? else {
             return Err(RuntimeError::new("not_found", "task missing"));
         };
+        // A previously bound/selected project folder is never replaced from
+        // free-text message content: wrapper labels and typed labels in the
+        // model-echoed message are spoofable and carry no server-verified
+        // identity or structured selection. Only the baseline rule below may
+        // bind a folder, and only while the task has none.
         if task
             .project_folder
             .as_deref()
@@ -217,8 +222,13 @@ impl RuntimeHost {
             self.retire_previous_turn_terminals(context, &task_id, &turn_id)
                 .await?;
         }
-        self.bind_project_folder_from_user_message(&task_id, content)
-            .await?;
+        // Bind only when this call first records the turn's message. A
+        // duplicate replay (inserted == 0) must never change project scope,
+        // even if the filesystem or the bound folder changed since.
+        if inserted > 0 {
+            self.bind_project_folder_from_user_message(&task_id, content)
+                .await?;
+        }
         self.begin_turn_file_tracking(context).await;
 
         let first_turn = first_turn_before.or_else(|| Some(turn_id.as_str().to_owned()));
@@ -248,6 +258,7 @@ impl RuntimeHost {
             match ProjectContextService::default().load(folder, &[]).await {
                 Ok(bundle) => json!({
                     "status": "available",
+                    "workspace": bundle.workspace,
                     "contextRef": bundle.context_ref,
                     "effectiveHash": bundle.effective_hash,
                     "ruleCount": bundle.rules.len(),
@@ -258,6 +269,7 @@ impl RuntimeHost {
                 }),
                 Err(error) => json!({
                     "status": "unavailable",
+                    "workspace": folder,
                     "error": { "code": error.code, "message": error.message },
                     "readHint": "Project context could not be loaded; do not treat it as an empty rule set."
                 }),

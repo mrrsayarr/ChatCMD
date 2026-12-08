@@ -166,6 +166,7 @@ async function startRequest(message) {
   await rememberRecoveryRequest(message.requestId, { localBaseUrl: message.localBaseUrl, tabId: tab.id, submittedContent: message.submittedContent });
   await sendToChatGpt(tab.id, {
     type: 'chatcmd-chatgpt-run',
+    tabId: tab.id,
     requestId: message.requestId,
     submittedContent: message.submittedContent,
     model: message.model || 'Auto',
@@ -177,7 +178,10 @@ const subagentStarts = new Map();
 async function startSubagentRequest(message) {
   const key = message.subagentId;
   const previous = subagentStarts.get(key);
-  if (previous?.attempt === message.attempt) return previous.work;
+  if (previous?.attempt === message.attempt) {
+    if (typeof logExtension === 'function') void logExtension('warn', 'background', `Duplicate subagent-send ignored requestId=subagent:${message.subagentId}:${message.attempt} subagentId=${message.subagentId} attempt=${message.attempt}`).catch(() => undefined);
+    return previous.work;
+  }
   const work = (async () => {
     if (previous) await previous.work.catch(() => undefined);
     await startSubagentRequestOnce(message);
@@ -196,7 +200,10 @@ async function startSubagentRequestOnce(message) {
   const subagentKey = `${SUBAGENT_PREFIX}${message.subagentId}`;
   const stored = await chrome.storage.session.get(subagentKey);
   const existing = stored[subagentKey];
-  if (existing?.attempt === attempt && existing?.tabId && await safeTab(existing.tabId)) return;
+  if (existing?.attempt === attempt && existing?.tabId && await safeTab(existing.tabId)) {
+    if (typeof logExtension === 'function') void logExtension('warn', 'background', `Duplicate subagent-send ignored tabId=${existing.tabId} requestId=${existing.requestId || `subagent:${message.subagentId}:${attempt}`} subagentId=${message.subagentId} attempt=${attempt}`).catch(() => undefined);
+    return;
+  }
   const state = await postJson(message.localBaseUrl, `/api/local/subagents/${encodeURIComponent(message.subagentId)}/fallback/heartbeat`, { attempt });
   if (!state.active || state.status !== 'pending') return;
   if (existing) await closeSubagentRequest(message.subagentId, existing.attempt);
@@ -233,6 +240,9 @@ async function startSubagentRequestOnce(message) {
     || (Number.isInteger(current.attempt) && current.attempt !== attempt)) return;
   await sendToChatGpt(tab.id, {
     type: 'chatcmd-chatgpt-run',
+    tabId: tab.id,
+    subagentId: message.subagentId,
+    attempt,
     requestId,
     submittedContent: message.submittedContent,
     model: message.model || 'Auto',

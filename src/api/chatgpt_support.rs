@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{path::Path, sync::Arc};
 
 use axum::{Json, http::StatusCode};
 use serde_json::{Value, json};
@@ -261,6 +261,37 @@ pub(super) fn validate_message(content: &str) -> Result<(), Problem> {
         ));
     }
     Ok(())
+}
+
+/// Validate a structured (not free-text) project folder selection.
+/// Only a candidate that will actually bind project scope may call this:
+/// callers must reject on `Err` before any durable scope mutation.
+/// Returns the canonicalized folder, or `None` when no folder was supplied.
+pub(super) fn canonical_structured_project_folder(
+    value: Option<&str>,
+) -> Result<Option<String>, Problem> {
+    let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+    let invalid = || {
+        Problem::new(
+            StatusCode::BAD_REQUEST,
+            "Invalid project folder",
+            "The structured project folder must be an absolute path to an existing directory.",
+        )
+    };
+    let path = Path::new(value);
+    if !path.is_absolute() {
+        return Err(invalid());
+    }
+    if !std::fs::metadata(path).map_err(|_| invalid())?.is_dir() {
+        return Err(invalid());
+    }
+    let canonical = path.canonicalize().map_err(|_| invalid())?;
+    if !canonical.is_dir() {
+        return Err(invalid());
+    }
+    Ok(Some(canonical.to_string_lossy().into_owned()))
 }
 
 pub(super) fn validate_conversation(id: &str, url: &str) -> Result<(), Problem> {

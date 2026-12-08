@@ -47,6 +47,7 @@ impl crate::RuntimeApi for FakeRuntime {
                     "childTaskId": "task-subagent-test",
                     "name": "File Reader",
                     "status": "pending",
+                    "requestedModel": arguments.get("requestedModel").cloned().unwrap_or(Value::Null),
                     "delegationMarker": "CMDGPT_SUBAGENT_ID=subagent-test"
                 })),
                 "fs_read_text" => Ok(json!({ "content": "file contents", "truncated": false })),
@@ -108,6 +109,23 @@ impl crate::RuntimeApi for FakeRuntime {
                 "fail_subagent".to_owned(),
                 context,
                 json!({ "message": message }),
+            ));
+            Ok(())
+        })
+    }
+
+    fn record_subagent_dispatch<'a>(
+        &'a self,
+        child_task_id: &'a str,
+        facts: &'a Value,
+    ) -> chatcmd_runtime::BoxFuture<'a, RuntimeResult<()>> {
+        Box::pin(async move {
+            let mut context = OperationContext::new("record", "agent-test", "record_subagent_dispatch");
+            context.task_id = Some(child_task_id.to_owned());
+            self.calls.lock().expect("calls").push((
+                "record_subagent_dispatch".to_owned(),
+                context,
+                facts.clone(),
             ));
             Ok(())
         })
@@ -247,3 +265,4 @@ impl rmcp::ClientHandler for BlockingSamplingClient {
 }
 
 include!("subagent_worker_test_cases.rs");
+include!("subagent_worker_dispatch_test_cases.rs");

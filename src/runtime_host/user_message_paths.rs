@@ -1,10 +1,26 @@
-use std::{collections::BTreeSet, path::PathBuf};
+use std::{collections::BTreeSet, ops::Range, path::PathBuf};
 
 pub(super) fn extract_explicit_absolute_paths(content: &str) -> Vec<PathBuf> {
-    let mut candidates = quoted_candidates(content);
-    candidates.extend(content.split_whitespace().map(str::to_owned));
+    let quoted = matched_quoted_candidates(content);
+    let quoted_ranges: Vec<Range<usize>> = quoted.iter().map(|(range, _)| range.clone()).collect();
+    let mut candidates: Vec<String> = quoted.into_iter().map(|(_, candidate)| candidate).collect();
+    // Unquoted scanning must not re-interpret the inside of a matched
+    // quoted span: a quoted path that does not exist would otherwise be
+    // split at its spaces and its existing parent directory bound instead.
+    candidates.extend(unquoted_whitespace_tokens(content, &quoted_ranges));
+    let mut line_offset = 0;
     for line in content.lines() {
-        candidates.extend(existing_absolute_paths_in_line(line));
+        candidates.extend(existing_absolute_paths_in_line(
+            line,
+            line_offset,
+            &quoted_ranges,
+        ));
+        line_offset += line.len();
+        if content[line_offset..].starts_with("\r\n") {
+            line_offset += 2;
+        } else if content[line_offset..].starts_with('\n') {
+            line_offset += 1;
+        }
     }
 
     let mut unique = BTreeSet::new();
@@ -31,31 +47,75 @@ pub(super) fn extract_explicit_absolute_paths(content: &str) -> Vec<PathBuf> {
     unique.into_iter().collect()
 }
 
-fn quoted_candidates(content: &str) -> Vec<String> {
+fn matched_quoted_candidates(content: &str) -> Vec<(Range<usize>, String)> {
     let mut candidates = Vec::new();
-    let mut quoted = None::<(char, usize)>;
+    // (delimiter, opening index, interior start)
+    let mut quoted = None::<(char, usize, usize)>;
     for (index, ch) in content.char_indices() {
         if matches!(ch, '`' | '"' | '\'') {
-            if let Some((delimiter, start)) = quoted {
-                if delimiter == ch {
-                    candidates.push(content[start..index].to_owned());
+            match quoted {
+                Some((delimiter, opening, start)) if delimiter == ch => {
+                    candidates.push((
+                        opening..index + ch.len_utf8(),
+                        content[start..index].to_owned(),
+                    ));
                     quoted = None;
                 }
-            } else {
-                quoted = Some((ch, index + ch.len_utf8()));
+                Some(_) => {}
+                None => {
+                    quoted = Some((ch, index, index + ch.len_utf8()));
+                }
             }
         }
     }
     candidates
 }
 
-fn existing_absolute_paths_in_line(line: &str) -> Vec<String> {
+fn overlaps_quoted(token: Range<usize>, quoted_ranges: &[Range<usize>]) -> bool {
+    quoted_ranges
+        .iter()
+        .any(|range| token.start < range.end && range.start < token.end)
+}
+
+fn unquoted_whitespace_tokens(content: &str, quoted_ranges: &[Range<usize>]) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut token_start = None::<usize>;
+    for (index, ch) in content.char_indices() {
+        if ch.is_whitespace() {
+            if let Some(start) = token_start.take() {
+                if !overlaps_quoted(start..index, quoted_ranges) {
+                    tokens.push(content[start..index].to_owned());
+                }
+            }
+        } else if token_start.is_none() {
+            token_start = Some(index);
+        }
+    }
+    if let Some(start) = token_start {
+        if !overlaps_quoted(start..content.len(), quoted_ranges) {
+            tokens.push(content[start..].to_owned());
+        }
+    }
+    tokens
+}
+
+fn existing_absolute_paths_in_line(
+    line: &str,
+    line_offset: usize,
+    quoted_ranges: &[Range<usize>],
+) -> Vec<String> {
     let mut results = Vec::new();
     let indices = line
         .char_indices()
         .map(|(index, _)| index)
         .collect::<Vec<_>>();
     for start in indices {
+        if quoted_ranges
+            .iter()
+            .any(|range| range.contains(&(line_offset + start)))
+        {
+            continue;
+        }
         let tail = &line[start..];
         if !looks_like_absolute_path_start(line, start, tail) {
             continue;
@@ -135,6 +195,22 @@ mod tests {
         let content = format!("project `{}`", folder.display());
         let paths = extract_explicit_absolute_paths(&content);
         assert!(paths.contains(&folder.canonicalize().expect("canonical folder")));
+    }
+
+    #[test]
+    fn quoted_nonexistent_path_with_spaces_does_not_authorize_parent() {
+        let root = TempDir::new().expect("temp root");
+        let missing = root.path().join("missing project");
+        assert!(!missing.exists());
+        for delimiter in ['`', '"', '\''] {
+            let content = format!("Kiểm tra dự án {delimiter}{}{delimiter}", missing.display());
+            let paths = extract_explicit_absolute_paths(&content);
+            assert!(
+                paths.is_empty(),
+                "exact quoted nonexistent path must not authorize its parent \
+                 (delimiter `{delimiter}`): {paths:?}"
+            );
+        }
     }
 
     #[test]

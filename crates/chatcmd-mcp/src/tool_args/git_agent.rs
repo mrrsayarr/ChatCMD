@@ -48,7 +48,11 @@ tool_args!(SubagentStartArgs {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     instructions_version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    approval_grant: Option<SubagentApprovalGrantArgs>
+    approval_grant: Option<SubagentApprovalGrantArgs>,
+    /// Metadata-only hint recorded for display; never sent as a sampling
+    /// model preference and never proves the effective model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    requested_model: Option<String>
 });
 tool_args!(SubagentWaitArgs {
     #[serde(default, skip_serializing_if = "Option::is_none")]

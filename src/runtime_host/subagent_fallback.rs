@@ -147,6 +147,12 @@ impl RuntimeHost {
         .execute(self.repository.pool())
         .await
         .map_err(|_| RuntimeError::new("storage_error", "sub-agent fallback request could not be persisted"))?;
+        let dispatch_facts = json!({
+            "dispatchRoute": "extensionFallback", "dispatchMode": "extensionFallback",
+            "requestedModel": registration.get("requestedModel").and_then(Value::as_str),
+            "effectiveModel": Value::Null, "effectiveModelVerified": false
+        });
+        let _ = self.record_subagent_dispatch_facts(child_task_id, &dispatch_facts).await;
 
         let parent_task_id = row.get::<String, _>("parent_task_id");
         let parent_turn_id = row.get::<String, _>("parent_turn_id");
