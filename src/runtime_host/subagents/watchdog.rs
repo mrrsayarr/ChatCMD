@@ -63,13 +63,32 @@ impl RuntimeHost {
                 },
             );
             expired += 1;
+            let parent_task_id = row.get::<String, _>("parent_task_id");
+            let parent_turn_id = row.get::<String, _>("parent_turn_id");
+            self.record_diagnostic(crate::operational_telemetry::DiagnosticEvent {
+                event_key: &format!("subagent-expired:{id}:{attempt}"),
+                category: "SUBAGENT_STARTUP",
+                severity: "warning",
+                component: "runtime",
+                operation: "subagent_watchdog",
+                error_code: Some("subagent_lease_expired"),
+                outcome: "interrupted",
+                message: reason,
+                task_id: Some(&parent_task_id),
+                turn_id: Some(&parent_turn_id),
+                request_id: None,
+                agent_id: None,
+                execution_route: None,
+                retryable: Some(false),
+                details: Some(serde_json::json!({"subagentId": id, "attempt": attempt})),
+            });
             if let Some(child_task_id) = child_task_id.as_deref() {
                 self.cleanup_timed_out_subagent(child_task_id, reason, now)
                     .await?;
             }
             self.publish_subagent_status_with_reason(
-                &row.get::<String, _>("parent_task_id"),
-                &row.get::<String, _>("parent_turn_id"),
+                &parent_task_id,
+                &parent_turn_id,
                 &id,
                 child_task_id.as_deref(),
                 &row.get::<String, _>("name"),
@@ -183,10 +202,9 @@ impl RuntimeHost {
             .map_err(|_| RuntimeError::new("storage_error", "stale sub-agent lookup failed"))?;
         for row in rows {
             let child_task_id = row.get::<String, _>("child_task_id");
-            let message = if matches!(
-                row.get::<String, _>("fallback_state").as_str(),
-                "requested" | "started"
-            ) {
+            let fallback_state = row.get::<String, _>("fallback_state");
+            let browser_fallback = matches!(fallback_state.as_str(), "requested" | "started");
+            let message = if browser_fallback {
                 "Child browser fallback stopped responding or exceeded its maximum runtime."
             } else {
                 "Child agent was registered but no worker claimed it within 60 seconds."
@@ -208,11 +226,46 @@ impl RuntimeHost {
             if affected.rows_affected() == 0 {
                 continue;
             }
+            let parent_task_id = row.get::<String, _>("parent_task_id");
+            let parent_turn_id = row.get::<String, _>("parent_turn_id");
+            let subagent_id = row.get::<String, _>("id");
+            self.record_diagnostic(crate::operational_telemetry::DiagnosticEvent {
+                event_key: &format!("subagent-unclaimed:{subagent_id}:{fallback_state}"),
+                category: if browser_fallback {
+                    "BROWSER_EXTENSION"
+                } else {
+                    "SUBAGENT_STARTUP"
+                },
+                severity: "warning",
+                component: "runtime",
+                operation: "subagent_watchdog",
+                error_code: Some(if browser_fallback {
+                    "browser_fallback_timeout"
+                } else {
+                    "subagent_unclaimed_timeout"
+                }),
+                outcome: "failed",
+                message,
+                task_id: Some(&parent_task_id),
+                turn_id: Some(&parent_turn_id),
+                request_id: None,
+                agent_id: None,
+                execution_route: Some(if browser_fallback {
+                    "extensionFallback"
+                } else {
+                    "mcp"
+                }),
+                retryable: Some(false),
+                details: Some(serde_json::json!({
+                    "subagentId": subagent_id,
+                    "fallbackState": fallback_state
+                })),
+            });
             self.fail_subagent_worker(&child_task_id, message).await?;
             self.publish_subagent_status_with_reason(
-                &row.get::<String, _>("parent_task_id"),
-                &row.get::<String, _>("parent_turn_id"),
-                &row.get::<String, _>("id"),
+                &parent_task_id,
+                &parent_turn_id,
+                &subagent_id,
                 Some(&child_task_id),
                 &row.get::<String, _>("name"),
                 "failed",

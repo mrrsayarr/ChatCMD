@@ -1,3 +1,120 @@
+/// Resolve a bare Windows command name through PATH and PATHEXT.
+///
+/// `CreateProcess` only appends `.exe` to an extensionless name, while common
+/// tooling such as npm is installed as `npm.cmd`. Linux behavior is unchanged:
+/// the executable string is passed through exactly as before.
+fn resolve_executable(executable: &str) -> PathBuf {
+    #[cfg(windows)]
+    {
+        windows_executable::resolve(executable)
+    }
+    #[cfg(not(windows))]
+    {
+        PathBuf::from(executable)
+    }
+}
+
+#[cfg(windows)]
+mod windows_executable {
+    use std::ffi::OsStr;
+    use std::path::{Path, PathBuf};
+
+    const DEFAULT_PATHEXT: &str = ".COM;.EXE;.BAT;.CMD";
+    // Only formats that `std::process::Command` can actually launch. Resolving
+    // .JS/.VBS would silently change which interpreter runs the command.
+    const SUPPORTED_EXTENSIONS: [&str; 4] = [".com", ".exe", ".bat", ".cmd"];
+
+    pub(super) fn resolve(executable: &str) -> PathBuf {
+        let path = std::env::var_os("PATH");
+        let pathext = std::env::var_os("PATHEXT");
+        resolve_with(executable, path.as_deref(), pathext.as_deref())
+    }
+
+    pub(super) fn resolve_with(
+        executable: &str,
+        path: Option<&OsStr>,
+        pathext: Option<&OsStr>,
+    ) -> PathBuf {
+        let original = PathBuf::from(executable);
+        if executable.trim().is_empty() {
+            return original;
+        }
+        let has_separator = executable.contains('\\') || executable.contains('/');
+        let has_extension = original.extension().is_some();
+        if has_separator {
+            if has_extension {
+                return original;
+            }
+            return resolve_next_to(&original, pathext).unwrap_or(original);
+        }
+        if has_extension {
+            return original;
+        }
+        let extensions = extensions(pathext);
+        let Some(path) = path else {
+            return original;
+        };
+        for directory in std::env::split_paths(path) {
+            let directory = clean_path_entry(&directory);
+            // Empty PATH entries mean the current directory on Windows. A
+            // command name must never resolve against the task working
+            // directory implicitly.
+            if directory.as_os_str().is_empty() {
+                continue;
+            }
+            if let Some(found) = find_with_extensions(&directory, executable, &extensions) {
+                return found;
+            }
+        }
+        original
+    }
+
+    fn resolve_next_to(path: &Path, pathext: Option<&OsStr>) -> Option<PathBuf> {
+        let parent = path.parent()?;
+        let name = path.file_name()?.to_str()?;
+        find_with_extensions(parent, name, &extensions(pathext))
+    }
+
+    fn find_with_extensions(
+        directory: &Path,
+        name: &str,
+        extensions: &[String],
+    ) -> Option<PathBuf> {
+        extensions
+            .iter()
+            .map(|extension| directory.join(format!("{name}{extension}")))
+            .find(|candidate| candidate.is_file())
+    }
+
+    fn extensions(pathext: Option<&OsStr>) -> Vec<String> {
+        let raw = pathext
+            .and_then(OsStr::to_str)
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or(DEFAULT_PATHEXT);
+        let mut result: Vec<String> = Vec::new();
+        for item in raw.split(';') {
+            let item = item.trim();
+            if !item.starts_with('.') {
+                continue;
+            }
+            let lower = item.to_ascii_lowercase();
+            if SUPPORTED_EXTENSIONS.contains(&lower.as_str()) && !result.contains(&lower) {
+                result.push(lower);
+            }
+        }
+        if result.is_empty() {
+            result.extend(SUPPORTED_EXTENSIONS.map(str::to_owned));
+        }
+        result
+    }
+
+    fn clean_path_entry(entry: &Path) -> PathBuf {
+        let text = entry.as_os_str().to_string_lossy();
+        let trimmed = text.trim().trim_matches('"');
+        PathBuf::from(trimmed)
+    }
+}
+
 fn validate_request(request: &CommandRunRequest) -> RuntimeResult<()> {
     if request.executable.trim().is_empty() || request.executable.contains('\0') {
         return Err(invalid(

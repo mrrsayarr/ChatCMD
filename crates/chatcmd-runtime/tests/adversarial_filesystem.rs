@@ -374,6 +374,30 @@ async fn simultaneous_expected_version_writers_have_one_commit_winner() {
 }
 
 #[tokio::test]
+async fn write_text_missing_parent_is_actionable_and_not_created_implicitly() {
+    let directory = tempfile::tempdir().expect("temp directory");
+    let workspace = workspace(directory.path());
+    let path = directory.path().join("missing-parent").join("child.txt");
+    let error = workspace
+        .write_text_atomic(
+            &OperationContext::new("missing-parent", "agent", "fs_write_text"),
+            &path,
+            "content",
+            AtomicWriteOptions::default(),
+        )
+        .await
+        .expect_err("a missing parent must not be created implicitly");
+    assert_eq!(error.code, "not_found");
+    assert!(
+        error.message.contains("fs_create_directory"),
+        "{}",
+        error.message
+    );
+    assert!(!path.exists());
+    assert!(!path.parent().expect("parent").exists());
+}
+
+#[tokio::test]
 async fn search_stops_at_file_budget_in_generated_tree() {
     let directory = tempfile::tempdir().expect("temp directory");
     write_tree(directory.path(), 512, 2);

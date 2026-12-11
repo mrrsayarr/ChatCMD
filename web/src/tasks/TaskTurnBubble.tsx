@@ -26,6 +26,7 @@ import {
   duration,
   mergeLiveDetail,
   eventText,
+  findAutoFinalization,
   findCompletionSignal,
   findFinalResponse,
   findUserMessage,
@@ -43,7 +44,7 @@ export function TaskTurnBubble({ turn, taskId, subagents = [], agentLabel = 'Cod
   const completion = findCompletionSignal(events);
   const qualityReport = completionQualityReport(events);
   const response = findFinalResponse(events);
-  const autoFinalized = completion?.payload.autoFinalized === true;
+  const autoFinalized = Boolean(findAutoFinalization(events)) || completion?.payload.autoFinalized === true;
   const userMessage = findUserMessage(events);
   const visibleUserMessage = userMessage?.text.replace(/^\s*CMDGPT_SUBAGENT_ID=subagent-[A-Za-z0-9_-]+\s*$/gm, '').trim();
   const browser = browserThinking(events);
@@ -107,7 +108,7 @@ export function TaskTurnBubble({ turn, taskId, subagents = [], agentLabel = 'Cod
             ? <div className="turn-warning" role="status"><CircleAlert /><div><strong>{tr('Waiting to retry')}</strong><p>{tr('The ChatGPT send button is temporarily disabled. The system will retry in 10 seconds; you can cancel the send below.')}</p></div></div>
             : <div className="turn-error" role="alert"><CircleAlert /><div><strong>{tr('Agent turn failed')}</strong><p>{latestMessage(events) || tr('The Agent could not complete this turn. Review the activity above to find the cause.')}</p></div></div>)}
           {status === 'incomplete' && <div className="turn-warning" role="status"><CircleAlert /><div><strong>{tr('This turn may have been interrupted')}</strong><p>{latestMessage(events) || tr('No new activity or completion signal was received for a long time. The turn may have been interrupted or delayed; its state will recover automatically if new data arrives.')}</p></div></div>}
-          {status === 'completed' && autoFinalized && !response && <div className="turn-warning" role="status"><CircleAlert /><div><strong>{tr('Finalizer was not received')}</strong><p>{tr('No completion callback arrived from the Agent. ChatCMD stopped waiting after the inactivity grace period; later Agent activity will reopen the turn automatically.')}</p></div></div>}
+          {autoFinalized && !response && status !== 'running' && <div className="turn-warning" role="status"><CircleAlert /><div><strong>{tr('Finalizer was not received')}</strong><p>{tr('No completion callback arrived from the Agent. ChatCMD stopped waiting after the inactivity grace period; later Agent activity will reopen the turn automatically.')}</p></div></div>}
           </TurnThinkingSources>
           <button type="button" className="turn-thinking-collapse" onClick={() => setThinkingOpen(false)}><ChevronDown aria-hidden="true" />{tr('Show less')}</button>
         </div>}

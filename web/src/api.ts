@@ -11,6 +11,77 @@ export interface ElevationStatus { supported: boolean; elevated: boolean }
 export interface AuthStatus { configured: boolean; authenticated: boolean; idleTimeoutSeconds: number }
 export interface DatabaseDiagnostics { path: string; tableCount: number; totalRows: number; fileSizeBytes: number; pageCount: number; pageSizeBytes: number; freePageCount: number; usedSizeBytes: number; tables: Array<{ name: string; rowCount: number }> }
 export interface DiagnosticLogs { path: string; lineCount: number; lines: string[] }
+export interface ToolMetricView {
+  tool: string;
+  class: string;
+  status: string;
+  calls: number;
+  durationMs: number;
+  maxDurationMs: number;
+  queueWaitMs: number;
+  filesScanned: number;
+  entriesScanned: number;
+  bytesRead: number;
+  bytesWritten: number;
+  outputBytes: number;
+  progressEvents: number;
+  retries: number;
+  truncations: number;
+  artifactExternalizations: number;
+}
+export interface ActiveToolOperation {
+  operationId: string;
+  tool: string;
+  class: string;
+  phase: string;
+  elapsedMs: number;
+  requestCorrelation: string;
+  taskCorrelation?: string | null;
+  turnCorrelation?: string | null;
+  sessionCorrelation?: string | null;
+}
+export interface TelemetrySummaryTotals { calls: number; success: number; failure: number; timeout: number; cancelled: number; averageDurationMs: number; maxDurationMs: number; errorRate: number }
+export interface TelemetryToolSummary { tool: string; calls: number; success: number; failure: number; timeout: number; cancelled: number; averageDurationMs: number; maxDurationMs: number; p50Ms: number | null; p95Ms: number | null; samples: number }
+export interface TelemetryDailyPoint { date: string; calls: number; success: number; failure: number; timeout: number; cancelled: number; averageDurationMs: number }
+export interface TelemetryCountBucket { key: string; count: number }
+export interface TelemetrySummary {
+  fromMs: number; toMs: number; from: string; to: string;
+  totals: TelemetrySummaryTotals;
+  tools: TelemetryToolSummary[];
+  daily: TelemetryDailyPoint[];
+  diagnostics: { total: number; bySeverity: TelemetryCountBucket[]; byCategory: TelemetryCountBucket[] };
+}
+export interface TelemetryEvent {
+  eventId: string; occurredAtMs: number; occurredAt: string; kind: string; severity: string;
+  component: string; operation: string; toolName?: string | null; category?: string | null;
+  errorCode?: string | null; outcome: string; durationMs?: number | null; taskId?: string | null;
+  turnId?: string | null; requestId?: string | null; agentId?: string | null;
+  executionRoute?: string | null; retryable?: boolean | null; origin: string;
+  message?: string | null; details?: unknown; provenance: string;
+}
+export interface TelemetryEventsPage {
+  items: TelemetryEvent[]; total: number; page: number; pageSize: number;
+  fromMs: number; toMs: number; from: string; to: string; droppedByQueue: number;
+}
+export interface TelemetryEventQuery {
+  fromMs: number; toMs: number; severity?: string; component?: string; category?: string;
+  tool?: string; taskId?: string; q?: string; page?: number; pageSize?: number;
+}
+export interface ToolTelemetrySnapshot {
+  enabled: boolean;
+  activeOperations: ActiveToolOperation[];
+  activeOperationsTotal: number;
+  activeOperationsOmitted: number;
+  metrics: ToolMetricView[];
+  progressEvents: { emitted: number; coalesced: number; dropped: number };
+  eventProjection: { receivedBytes: number; persistedBytes: number; realtimeBytes: number; externalizedBytes: number; redactions: number; truncatedEvents: number; externalizationFailures: number };
+  artifactBytes: number;
+  blobBytes: number;
+  operationJournalActive: number;
+  subagentLeaseExpired: { heartbeat: number; hardDeadline: number; workerRestart: number };
+  historySize: number;
+  historyLimit: number;
+}
 export interface SubagentFallbackRequest {
   subagentId: string;
   parentTaskId?: string;
@@ -156,5 +227,15 @@ export const api = {
   restartForUpdate: () => request<UpdateStatus>('/api/local/updates/restart', { method: 'POST', body: '{}' }),
   databaseDiagnostics: () => request<DatabaseDiagnostics>('/api/local/diagnostics/database'),
   diagnosticLogs: () => request<DiagnosticLogs>('/api/local/diagnostics/logs'),
+  toolDiagnostics: () => request<ToolTelemetrySnapshot>('/api/local/diagnostics/tools'),
+  telemetrySummary: (fromMs: number, toMs: number) => request<TelemetrySummary>(`/api/local/telemetry/summary?${new URLSearchParams({ fromMs: String(fromMs), toMs: String(toMs) })}`),
+  telemetryEvents: (query: TelemetryEventQuery) => {
+    const params = new URLSearchParams({ fromMs: String(query.fromMs), toMs: String(query.toMs) });
+    for (const [key, value] of Object.entries(query)) {
+      if (key === 'fromMs' || key === 'toMs' || value === undefined || value === '') continue;
+      params.set(key, String(value));
+    }
+    return request<TelemetryEventsPage>(`/api/local/telemetry/events?${params}`);
+  },
   deleteAllUserData: () => request<void>('/api/local/diagnostics/user-data', { method: 'DELETE' }),
 };

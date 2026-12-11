@@ -1,28 +1,35 @@
-import { AlertTriangle, Database, FileText, LoaderCircle, RefreshCw, ScrollText, Trash2 } from 'lucide-react';
+import { Activity, AlertTriangle, Database, FileText, LoaderCircle, RefreshCw, ScrollText, Trash2 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { api, type DatabaseDiagnostics, type DiagnosticLogs } from '../api';
+import { api, type DatabaseDiagnostics, type DiagnosticLogs, type ToolTelemetrySnapshot } from '../api';
 import { getChatGptExtensionLogs, type ChatGptExtensionLog } from '../chatgptBridge';
 import { tr } from '../i18n';
+import { formatDuration, summarizeToolTelemetry } from './toolTelemetry';
 
-type DataTab = 'data' | 'logs' | 'extension';
+type DataTab = 'data' | 'logs' | 'extension' | 'telemetry';
 
 export function DataSettings() {
   const [searchParams, setSearchParams] = useSearchParams();
   const section = searchParams.get('section');
-  const [activeTab, setActiveTab] = useState<DataTab>(section === 'logs' || section === 'extension' ? section : 'data');
-  useEffect(() => { const next = searchParams.get('section'); if (next === 'data' || next === 'logs' || next === 'extension') setActiveTab(next); }, [searchParams]);
+  const [activeTab, setActiveTab] = useState<DataTab>(isDataTab(section) ? section : 'data');
+  useEffect(() => { const next = searchParams.get('section'); if (isDataTab(next)) setActiveTab(next); }, [searchParams]);
   const select = (tab: DataTab) => { setActiveTab(tab); setSearchParams({ tab: 'data', section: tab }); };
   return <div className="data-settings">
     <div className="data-settings-tabs" role="tablist">
       <button type="button" className={activeTab === 'data' ? 'active' : ''} onClick={() => select('data')}><Database />{tr('Data')}</button>
+      <button type="button" className={activeTab === 'telemetry' ? 'active' : ''} onClick={() => select('telemetry')}><Activity />{tr('MCP performance')}</button>
       <button type="button" className={activeTab === 'logs' ? 'active' : ''} onClick={() => select('logs')}><FileText />{tr('Diagnostic logs')}</button>
       <button type="button" className={activeTab === 'extension' ? 'active' : ''} onClick={() => select('extension')}><ScrollText />{tr('Extension logs')}</button>
     </div>
     {activeTab === 'data' && <DatabasePanel />}
+    {activeTab === 'telemetry' && <ToolTelemetryPanel />}
     {activeTab === 'logs' && <DiagnosticLogPanel />}
     {activeTab === 'extension' && <ExtensionLogPanel />}
   </div>;
+}
+
+function isDataTab(value: string | null): value is DataTab {
+  return value === 'data' || value === 'logs' || value === 'extension' || value === 'telemetry';
 }
 
 type DataRetention = '1h' | '5h' | '10h' | '1d' | '3d' | '5d' | '10d' | 'off';
@@ -82,6 +89,48 @@ function ExtensionLogPanel() {
   useEffect(() => { void refresh(); }, [refresh]);
   const content = useMemo(() => logs.map((log, index) => <div className={`extension-log-window-row ${log.level}`} key={`${log.at}-${index}`}><time>{new Date(log.at).toLocaleTimeString()}</time><strong>{log.source}</strong><span>{log.message}</span></div>), [logs]);
   return <div className="data-settings-panel"><PanelHeader title={tr('Extension logs')} subtitle="ChatCMD ChatGPT Bridge" loading={loading} refresh={refresh} />{error ? <div className="data-panel-error"><AlertTriangle />{error}</div> : loading && !logs.length ? <PanelState loading label={tr('Loading')} /> : !logs.length ? <div className="data-empty">{tr('No extension logs yet.')}</div> : <div className="extension-log-settings-body">{content}</div>}</div>;
+}
+
+function ToolTelemetryPanel() {
+  const [value, setValue] = useState<ToolTelemetrySnapshot>();
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const refresh = useCallback(async () => {
+    setLoading(true); setError('');
+    try { setValue(await api.toolDiagnostics()); }
+    catch (reason) { setError(reason instanceof Error ? reason.message : tr('Could not load MCP performance metrics.')); }
+    finally { setLoading(false); }
+  }, []);
+  useEffect(() => { void refresh(); }, [refresh]);
+  if (loading && !value) return <PanelState loading label={tr('Loading MCP performance metrics')} />;
+  if (error && !value) return <PanelState error label={error} />;
+  if (!value) return null;
+  const summary = summarizeToolTelemetry(value);
+  const metrics = [...value.metrics].sort((left, right) => right.calls - left.calls || left.tool.localeCompare(right.tool));
+  return <div className="data-settings-panel">
+    <PanelHeader title={tr('MCP performance')} subtitle={tr('In-memory metrics since this ChatCMD process started. They reset on restart and are not billing data.')} loading={loading} refresh={refresh} />
+    {error && <div className="data-panel-error"><AlertTriangle />{error}</div>}
+    <div className="data-metrics">
+      <Metric label={tr('Tool calls')} value={formatNumber(summary.calls)} />
+      <Metric label={tr('Successful')} value={formatNumber(summary.success)} />
+      <Metric label={tr('Failed')} value={formatNumber(summary.failure)} />
+      <Metric label={tr('Cancelled')} value={formatNumber(summary.cancelled)} />
+      <Metric label={tr('Timed out')} value={formatNumber(summary.timeout)} />
+      <Metric label={tr('Average latency')} value={formatDuration(summary.averageMs)} />
+      <Metric label={tr('Slowest call')} value={formatDuration(summary.maxMs)} />
+      <Metric label={tr('History')} value={`${formatNumber(value.historySize)} / ${formatNumber(value.historyLimit)}`} />
+    </div>
+    {!value.enabled && <div className="data-empty">{tr('Tool telemetry is disabled.')}</div>}
+    {value.activeOperations.length > 0 && <div className="data-table-wrap"><table className="data-table"><thead><tr><th>{tr('Running tool')}</th><th>{tr('Phase')}</th><th>{tr('Elapsed')}</th><th>Task</th><th>Turn</th></tr></thead><tbody>{value.activeOperations.map((operation) => <tr key={operation.operationId}><td><code>{operation.tool}</code></td><td>{operation.phase}</td><td>{formatDuration(operation.elapsedMs)}</td><td>{operation.taskCorrelation ?? '—'}</td><td>{operation.turnCorrelation ?? '—'}</td></tr>)}</tbody></table></div>}
+    {metrics.length ? <div className="data-table-wrap"><table className="data-table"><thead><tr><th>{tr('Tool')}</th><th>{tr('Class')}</th><th>{tr('Status')}</th><th>{tr('Calls')}</th><th>{tr('Average')}</th><th>{tr('Max')}</th><th>{tr('Retries')}</th><th>{tr('Truncated')}</th></tr></thead><tbody>{metrics.map((metric) => <tr key={`${metric.tool}-${metric.class}-${metric.status}`}><td><code>{metric.tool}</code></td><td>{metric.class}</td><td>{metric.status}</td><td>{formatNumber(metric.calls)}</td><td>{formatDuration(metric.calls ? metric.durationMs / metric.calls : 0)}</td><td>{formatDuration(metric.maxDurationMs)}</td><td>{formatNumber(metric.retries)}</td><td>{formatNumber(metric.truncations)}</td></tr>)}</tbody></table></div> : <div className="data-empty">{tr('No tool calls have been recorded since this process started.')}</div>}
+    <div className="data-storage-note">
+      {tr('Event projection')}: {formatBytes(value.eventProjection.persistedBytes)} {tr('persisted')} · {formatNumber(value.eventProjection.redactions)} {tr('redactions')} · {formatNumber(value.eventProjection.truncatedEvents)} {tr('truncated')}
+      <br />
+      {tr('Progress events')}: {formatNumber(value.progressEvents.emitted)} {tr('emitted')} · {formatNumber(value.progressEvents.coalesced)} {tr('coalesced')} · {formatNumber(value.progressEvents.dropped)} {tr('dropped')}
+      <br />
+      {tr('Subagent leases expired')}: {formatNumber(value.subagentLeaseExpired.heartbeat)} {tr('heartbeat')} · {formatNumber(value.subagentLeaseExpired.hardDeadline)} {tr('hard deadline')} · {formatNumber(value.subagentLeaseExpired.workerRestart)} {tr('worker restart')}
+    </div>
+  </div>;
 }
 
 function PanelHeader({ title, subtitle, loading, refresh }: { title: string; subtitle: string; loading: boolean; refresh: () => void | Promise<void> }) { return <header className="data-panel-header"><div><strong>{title}</strong><small title={subtitle}>{subtitle}</small></div><button type="button" onClick={() => void refresh()} disabled={loading}><RefreshCw className={loading ? 'spin' : ''} /></button></header>; }

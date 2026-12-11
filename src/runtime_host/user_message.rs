@@ -37,6 +37,23 @@ impl RuntimeHost {
         } else {
             tracing::warn!(task_id = %task_id, turn_id = %turn_id, tool = %context.tool_name,
                 "MCP user message synchronization missing; upstream cause is unknown");
+            self.record_diagnostic(crate::operational_telemetry::DiagnosticEvent {
+                event_key: &format!("user-sync:{task_id}:{turn_id}:{}", context.request_id),
+                category: "USER_MESSAGE_SYNC",
+                severity: "warning",
+                component: "runtime",
+                operation: "user_message_sync",
+                error_code: Some("user_message_sync_required"),
+                outcome: "rejected",
+                message: "call agent_user_message first with the exact current user message and the same turnId",
+                task_id: Some(task_id.as_str()),
+                turn_id: Some(turn_id.as_str()),
+                request_id: Some(&context.request_id),
+                agent_id: Some(&context.agent_id),
+                execution_route: Some("mcp"),
+                retryable: Some(true),
+                details: Some(serde_json::json!({"tool": context.tool_name})),
+            });
             Err(RuntimeError::new(
                 "user_message_sync_required",
                 "call agent_user_message first with the exact current user message and the same turnId before using any other ChatCMD tool",

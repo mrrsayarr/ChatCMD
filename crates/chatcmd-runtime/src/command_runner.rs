@@ -253,7 +253,7 @@ impl CommandExecutionService {
             return cancelled_result(execution_id, identity, cwd, started_at_unix_ms);
         };
         let source_state_before = capture_source_state(cwd.clone()).await;
-        let mut command = Command::new(&request.executable);
+        let mut command = Command::new(resolve_executable(&request.executable));
         command
             .args(&request.arguments)
             .current_dir(&cwd)

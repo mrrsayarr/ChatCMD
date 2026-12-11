@@ -338,13 +338,14 @@ pub(super) async fn replace_text(
     input: ReplaceTextInput,
 ) -> RuntimeResult<Value> {
     let before = capture_snapshot(&input.path);
+    let occurrences = input.expected_occurrences;
     let entry = workspace
         .replace_text(
             context,
             &input.path,
             &input.old_text,
             &input.new_text,
-            input.expected_occurrences,
+            occurrences,
         )
         .await?;
     let after = capture_snapshot(&input.path);
@@ -360,7 +361,13 @@ pub(super) async fn replace_text(
     );
     host.mark_repository_index_stale_for_path(workspace, &input.path)
         .await?;
-    value(entry)
+    // Additive metadata only: existing FsEntry fields keep their meaning.
+    let mut result = value(entry)?;
+    if let Some(object) = result.as_object_mut() {
+        object.insert("operation".to_owned(), json!("replaceText"));
+        object.insert("occurrencesReplaced".to_owned(), json!(occurrences));
+    }
+    Ok(result)
 }
 
 pub(super) async fn apply_edits(
@@ -605,6 +612,48 @@ mod tests {
         assert_eq!(
             error.message,
             "relative filesystem path requires the task project folder or an explicit absolute work path"
+        );
+    }
+}
+
+#[cfg(test)]
+mod replace_text_tests {
+    use super::*;
+    use crate::runtime_host::{inputs::ReplaceTextInput, user_message_tests::test_host};
+
+    #[tokio::test]
+    async fn replace_text_result_is_additive_and_reports_occurrences() {
+        let (host, agent_id, directory) = test_host().await;
+        let path = directory.path().join("replace.txt");
+        std::fs::write(&path, "one two one").expect("seed replace target");
+        let context = OperationContext::new("replace-request", &agent_id, "fs_replace_text");
+        let result = replace_text(
+            &host,
+            &host.workspace,
+            &context,
+            ReplaceTextInput {
+                path: path.clone(),
+                old_text: "one".to_owned(),
+                new_text: "1".to_owned(),
+                expected_occurrences: 2,
+            },
+        )
+        .await
+        .expect("replace text");
+
+        assert_eq!(result["operation"], "replaceText");
+        assert_eq!(result["occurrencesReplaced"], 2);
+        assert!(
+            result.get("path").is_some(),
+            "existing fields are preserved"
+        );
+        assert!(
+            result.get("size").is_some(),
+            "existing fields are preserved"
+        );
+        assert_eq!(
+            std::fs::read_to_string(path).expect("replaced contents"),
+            "1 two 1"
         );
     }
 }

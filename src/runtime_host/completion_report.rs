@@ -259,17 +259,20 @@ impl RuntimeHost {
         let Some((task, turn, session)) = completion_ids(context) else {
             return;
         };
+        // Quality metadata is idempotent per task+turn, matching the finalizer.
         let key = format!(
             "completion-quality-{}",
             Uuid::new_v5(
                 &Uuid::NAMESPACE_OID,
-                format!("{}\0{}", context.request_id, turn.as_str()).as_bytes(),
+                format!("{}\0{}", task.as_str(), turn.as_str()).as_bytes(),
             )
         );
         // Match persistence::save_agent_event's stable key without publishing private call data.
         let material = format!(
-            "agent-event\0agent:{}\0scope:{}\0completed",
-            context.agent_id, context.request_id
+            "agent-event\0agent:{}\0scope:{}\0{}\0completed",
+            context.agent_id,
+            task.as_str(),
+            turn.as_str()
         );
         let final_event_id = format!(
             "agent-event-{}",
@@ -292,8 +295,14 @@ impl RuntimeHost {
             metadata_json: None,
             created_at_ms: now_ms(),
         };
-        if let Err(error) = self.repository.append_timeline_events(&[event]).await {
-            tracing::warn!(error = ?error, "completion quality report could not be persisted; finalization continues");
+        let inserted = match self.repository.append_timeline_events(&[event]).await {
+            Ok(inserted) => inserted,
+            Err(error) => {
+                tracing::warn!(error = ?error, "completion quality report could not be persisted; finalization continues");
+                return;
+            }
+        };
+        if inserted == 0 {
             return;
         }
         self.publish_event(

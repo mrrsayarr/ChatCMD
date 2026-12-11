@@ -59,6 +59,7 @@ pub(crate) struct AppState {
     pub activities: crate::runtime_host::ActivityRegistry,
     pub plan_prompts: crate::runtime_host::PlanPromptRegistry,
     pub telemetry: chatcmd_runtime::ToolTelemetryRegistry,
+    pub operational_telemetry: crate::operational_telemetry::OperationalTelemetryStore,
     pub blob_store: chatcmd_runtime::BlobStore,
     pub gui_auth: crate::gui_auth::GuiAuth,
     pub updater: Arc<crate::updater::UpdateManager>,
@@ -79,6 +80,7 @@ impl AppState {
         activities: crate::runtime_host::ActivityRegistry,
         plan_prompts: crate::runtime_host::PlanPromptRegistry,
         telemetry: chatcmd_runtime::ToolTelemetryRegistry,
+        operational_telemetry: crate::operational_telemetry::OperationalTelemetryStore,
         blob_store: chatcmd_runtime::BlobStore,
         events: broadcast::Sender<AppEvent>,
     ) -> Self {
@@ -95,6 +97,7 @@ impl AppState {
             activities,
             plan_prompts,
             telemetry,
+            operational_telemetry,
             blob_store,
             gui_auth,
             updater: crate::updater::UpdateManager::new(port),

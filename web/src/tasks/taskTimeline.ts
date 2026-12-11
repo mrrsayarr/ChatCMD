@@ -175,7 +175,20 @@ export function findCompletionSignal(events: TimelineEvent[]) {
   for (let index = ordered.length - 1; index >= 0; index--) {
     const event = ordered[index];
     const payload = payloadObject(event);
-    if (event.type === 'status' && stringValue(payload.status) === 'completed') return { event, payload };
+    // Inactivity is not completion evidence. Legacy watchdog rows used
+    // status=completed with autoFinalized=true; never treat them as success.
+    if (event.type === 'status' && stringValue(payload.status) === 'completed' && payload.autoFinalized !== true) return { event, payload };
+  }
+  return null;
+}
+
+export function findAutoFinalization(events: TimelineEvent[]) {
+  for (let index = events.length - 1; index >= 0; index--) {
+    const event = events[index];
+    if (event.type !== 'status') continue;
+    const payload = payloadObject(event);
+    if (payload.autoFinalized === true) return { event, payload };
+    if (['completed', 'failed', 'stopped', 'interrupted'].includes(stringValue(payload.status))) return null;
   }
   return null;
 }

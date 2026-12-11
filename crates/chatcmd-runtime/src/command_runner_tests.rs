@@ -365,3 +365,166 @@ async fn source_state_captures_dirty_untracked_inputs_and_command_edits() {
     assert!(edited_before.complete && edited_after.complete);
     assert_ne!(edited_before.digest, edited_after.digest);
 }
+
+#[cfg(windows)]
+mod windows_executable_resolution {
+    use super::super::windows_executable::resolve_with;
+    use super::*;
+    use std::ffi::{OsStr, OsString};
+    use std::path::{Path, PathBuf};
+    use tempfile::TempDir;
+
+    const PATHEXT: &str = ".COM;.EXE;.BAT;.CMD";
+
+    fn touch(directory: &Path, name: &str) {
+        std::fs::create_dir_all(directory).expect("create directory");
+        std::fs::write(directory.join(name), b"test").expect("create file");
+    }
+
+    fn path_list(directories: &[&Path]) -> OsString {
+        std::env::join_paths(directories.iter().map(|dir| dir.as_os_str())).expect("PATH list")
+    }
+
+    fn resolve(name: &str, path: &OsStr) -> PathBuf {
+        resolve_with(name, Some(path), Some(OsStr::new(PATHEXT)))
+    }
+
+    #[test]
+    fn resolves_cmd_wrapper_from_path() {
+        let directory = TempDir::new().expect("temp");
+        touch(directory.path(), "npm.cmd");
+        assert_eq!(
+            resolve("npm", &path_list(&[directory.path()])),
+            directory.path().join("npm.cmd")
+        );
+    }
+
+    #[test]
+    fn follows_pathext_order_for_conflicting_names() {
+        let directory = TempDir::new().expect("temp");
+        touch(directory.path(), "tool.exe");
+        touch(directory.path(), "tool.cmd");
+        let path = path_list(&[directory.path()]);
+        assert_eq!(
+            resolve_with(
+                "tool",
+                Some(path.as_os_str()),
+                Some(OsStr::new(".EXE;.CMD"))
+            ),
+            directory.path().join("tool.exe")
+        );
+        assert_eq!(
+            resolve_with(
+                "tool",
+                Some(path.as_os_str()),
+                Some(OsStr::new(".CMD;.EXE"))
+            ),
+            directory.path().join("tool.cmd")
+        );
+    }
+
+    #[test]
+    fn does_not_resolve_unsupported_pathext_formats() {
+        let directory = TempDir::new().expect("temp");
+        touch(directory.path(), "tool.js");
+        assert_eq!(
+            resolve_with(
+                "tool",
+                Some(path_list(&[directory.path()]).as_os_str()),
+                Some(OsStr::new(".JS"))
+            ),
+            PathBuf::from("tool")
+        );
+    }
+
+    #[test]
+    fn never_searches_the_working_directory_implicitly() {
+        let directory = TempDir::new().expect("temp");
+        touch(directory.path(), "tool.cmd");
+        assert_eq!(
+            resolve("tool", OsStr::new("")),
+            PathBuf::from("tool"),
+            "an empty PATH entry must not mean the current directory"
+        );
+    }
+
+    #[test]
+    fn keeps_explicit_extensions_and_missing_names_unchanged() {
+        assert_eq!(
+            resolve_with("npm.cmd", None, None),
+            PathBuf::from("npm.cmd")
+        );
+        let directory = TempDir::new().expect("temp");
+        assert_eq!(
+            resolve("missing-tool", &path_list(&[directory.path()])),
+            PathBuf::from("missing-tool")
+        );
+    }
+
+    #[test]
+    fn skips_directories_that_look_like_executables() {
+        let directory = TempDir::new().expect("temp");
+        std::fs::create_dir_all(directory.path().join("tool.exe"))
+            .expect("directory named tool.exe");
+        assert_eq!(
+            resolve("tool", &path_list(&[directory.path()])),
+            PathBuf::from("tool")
+        );
+    }
+
+    #[test]
+    fn supports_spaces_unicode_and_quoted_path_entries() {
+        let directory = TempDir::new().expect("temp");
+        let spaced = directory.path().join("thư mục có dấu cách");
+        touch(&spaced, "node.exe");
+        assert_eq!(
+            resolve("node", &path_list(&[spaced.as_path()])),
+            spaced.join("node.exe")
+        );
+        let quoted = OsString::from(format!("\"{}\"", spaced.display()));
+        assert_eq!(resolve("node", &quoted), spaced.join("node.exe"));
+    }
+
+    #[test]
+    fn resolves_an_explicit_extensionless_path_next_to_its_parent() {
+        let directory = TempDir::new().expect("temp");
+        let parent = directory.path().join("tools");
+        touch(&parent, "cargo.cmd");
+        let requested = parent.join("cargo");
+        assert_eq!(
+            resolve(requested.to_str().expect("path"), OsStr::new("")),
+            parent.join("cargo.cmd")
+        );
+    }
+
+    #[tokio::test]
+    async fn cmd_wrapper_runs_with_argument_boundaries() {
+        let directory = TempDir::new().expect("temp");
+        let script = directory.path().join("echo args.cmd");
+        std::fs::write(
+            &script,
+            "@echo off\r\nchcp 65001 >nul\r\necho [%~1] [%~2]\r\n",
+        )
+        .expect("write cmd wrapper");
+        let service = service(&directory, PolicyDecision::Allow);
+        let request = CommandRunRequest {
+            executable: script.display().to_string(),
+            arguments: vec!["first arg".to_owned(), "đường dẫn".to_owned()],
+            cwd: directory.path().to_owned(),
+            environment: BTreeMap::new(),
+            idempotency_key: None,
+            max_stdout_bytes: 4096,
+            max_stderr_bytes: 2048,
+            max_artifact_bytes: 16 * 1024,
+            timeout_ms: 5_000,
+            kill_on_output_limit: false,
+        };
+        let result = service
+            .run(&context("cmd-wrapper", "task", "agent"), request)
+            .await
+            .expect("cmd wrapper result");
+        assert_eq!(result.exit_code, Some(0));
+        assert!(result.stdout.contains("[first arg]"), "{}", result.stdout);
+        assert!(result.stdout.contains("[đường dẫn]"), "{}", result.stdout);
+    }
+}

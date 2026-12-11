@@ -19,6 +19,7 @@ mod gui_auth;
 mod log_helper;
 mod mcp_origin_policy;
 mod mutation_journal_bridge;
+mod operational_telemetry;
 mod runtime_host;
 mod updater;
 mod version;
@@ -258,6 +259,7 @@ async fn run_server(ready: Option<std::sync::mpsc::Sender<()>>) -> Result<()> {
     let plan_prompt_registry = runtime.plan_prompt_registry();
     let telemetry_registry = runtime.telemetry_registry();
     let _finalization_watchdog = runtime.start_finalization_watchdog();
+    let _operational_telemetry = runtime.start_operational_telemetry();
     let security = HttpSecurity::new(
         Arc::new(DatabaseAuth(repository.clone())),
         Arc::new(ConfiguredOrigins::new(
@@ -282,6 +284,7 @@ async fn run_server(ready: Option<std::sync::mpsc::Sender<()>>) -> Result<()> {
         activity_registry,
         plan_prompt_registry,
         telemetry_registry,
+        runtime.operational_telemetry_store(),
         blob_store.clone(),
         event_tx,
     ));

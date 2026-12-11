@@ -16,7 +16,7 @@ use super::{
     chatgpt_native::*, chatgpt_observation::*, chatgpt_queue::*, chatgpt_result::*,
     custom_fonts::*, data::*, folders::*, overview::*, plan_questions::*, sessions::*, settings::*,
     skills::*, subagent_fallback::*, system::*, task_controls::*, task_delete::*,
-    task_execution_mode::*, task_views::*, tunnels::*, updates::*, workspaces::*,
+    task_execution_mode::*, task_views::*, telemetry::*, tunnels::*, updates::*, workspaces::*,
 };
 
 pub(crate) fn router(state: Arc<AppState>) -> Router<Arc<AppState>> {
@@ -182,6 +182,8 @@ pub(crate) fn router(state: Arc<AppState>) -> Router<Arc<AppState>> {
         .route("/diagnostics/database", get(database_diagnostics))
         .route("/diagnostics/tools", get(tool_diagnostics))
         .route("/diagnostics/logs", get(diagnostic_logs))
+        .route("/telemetry/summary", get(telemetry_summary))
+        .route("/telemetry/events", get(telemetry_events))
         .route(
             "/diagnostics/user-data",
             axum::routing::delete(delete_all_user_data),

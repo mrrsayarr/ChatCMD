@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { TimelineEvent } from '../types';
-import { activityCodeView, activityOutput, buildProcessBlocks, buildTaskTurns, findFinalResponse, findUserMessage, mergeLiveDetail, type ToolActivity, upsertTaskEvent } from '../tasks/taskTimeline';
+import { activityCodeView, activityOutput, buildProcessBlocks, buildTaskTurns, findAutoFinalization, findCompletionSignal, findFinalResponse, findUserMessage, mergeLiveDetail, type ToolActivity, upsertTaskEvent } from '../tasks/taskTimeline';
 
 describe('task realtime list updates', () => {
   it('adds a brand new conversation when its first websocket event arrives', () => {
@@ -60,19 +60,63 @@ describe('task realtime list updates', () => {
     expect(tasks?.[0]).toMatchObject({ status: 'stopped', finalResponseCount: 0 });
   });
 
-  it('auto-finalizes a stale turn without inventing a final response', () => {
+  it('marks a stale turn interrupted without inventing a final response', () => {
     const running: TimelineEvent = {
       id: 'event-running-watchdog', type: 'progress', occurredAt: '2026-08-27T08:00:00.000Z',
       taskId: 'task-watchdog', turnId: 'turn-watchdog', payload: { status: 'running', content: 'Working' },
     };
     const watchdog: TimelineEvent = {
-      id: 'event-watchdog-completed', type: 'status', occurredAt: '2026-08-27T08:02:00.000Z',
-      taskId: 'task-watchdog', turnId: 'turn-watchdog', payload: { status: 'completed', autoFinalized: true, finalizerMissing: true, reason: 'finalizer_timeout' },
+      id: 'event-watchdog-interrupted', type: 'status', occurredAt: '2026-08-27T08:02:00.000Z',
+      taskId: 'task-watchdog', turnId: 'turn-watchdog', payload: { status: 'interrupted', autoFinalized: true, finalizerMissing: true, reason: 'finalizer_timeout' },
     };
     const tasks = upsertTaskEvent(upsertTaskEvent([], running), watchdog);
-    expect(tasks?.[0]).toMatchObject({ status: 'completed', finalResponseCount: 0 });
+    expect(tasks?.[0]).toMatchObject({ status: 'interrupted', finalResponseCount: 0 });
+    expect(findCompletionSignal([running, watchdog])).toBeNull();
     expect(findFinalResponse([running, watchdog])).toBeNull();
-    expect(buildTaskTurns([running, watchdog], tasks![0])[0]).toMatchObject({ status: 'completed', completedAtUtc: watchdog.occurredAt });
+    expect(findAutoFinalization([running, watchdog])?.event.id).toBe(watchdog.id);
+    expect(buildTaskTurns([running, watchdog], tasks![0])[0]).toMatchObject({ status: 'incomplete' });
+  });
+
+  it('does not treat a legacy auto-finalized completed event as success', () => {
+    const legacy: TimelineEvent = {
+      id: 'legacy-watchdog', type: 'status', occurredAt: '2026-08-27T08:02:00.000Z',
+      taskId: 'task-legacy', turnId: 'turn-legacy', payload: { status: 'completed', autoFinalized: true, finalizerMissing: true, reason: 'finalizer_timeout' },
+    };
+    expect(findCompletionSignal([legacy])).toBeNull();
+    expect(findFinalResponse([legacy])).toBeNull();
+    expect(findAutoFinalization([legacy])?.event.id).toBe(legacy.id);
+  });
+
+  it('reopens an auto-finalized turn when later activity arrives', () => {
+    const running: TimelineEvent = {
+      id: 'event-running', type: 'progress', occurredAt: '2026-08-27T08:00:00.000Z',
+      taskId: 'task-reopen', turnId: 'turn-reopen', payload: { status: 'running', content: 'Working' },
+    };
+    const watchdog: TimelineEvent = {
+      id: 'event-auto', type: 'status', occurredAt: '2026-08-27T08:02:00.000Z',
+      taskId: 'task-reopen', turnId: 'turn-reopen', payload: { status: 'interrupted', autoFinalized: true, finalizerMissing: true, reason: 'finalizer_timeout' },
+    };
+    const lateTool: TimelineEvent = {
+      id: 'event-late-tool', type: 'tool_call', occurredAt: '2026-08-27T08:03:00.000Z',
+      taskId: 'task-reopen', turnId: 'turn-reopen', payload: { tool: 'fs_read_text', status: 'started' },
+    };
+    const tasks = upsertTaskEvent(upsertTaskEvent(upsertTaskEvent([], running), watchdog), lateTool) ?? [];
+    expect(tasks[0]).toMatchObject({ status: 'running' });
+    expect(buildTaskTurns([running, watchdog, lateTool], tasks[0])[0]).toMatchObject({ status: 'running' });
+  });
+
+  it('lets a real completion after auto-finalization win without a missing-finalizer warning', () => {
+    const watchdog: TimelineEvent = {
+      id: 'event-auto', type: 'status', occurredAt: '2026-08-27T08:02:00.000Z',
+      taskId: 'task-real', turnId: 'turn-real', payload: { status: 'interrupted', autoFinalized: true, finalizerMissing: true, reason: 'finalizer_timeout' },
+    };
+    const final: TimelineEvent = {
+      id: 'event-real', type: 'status', occurredAt: '2026-08-27T08:04:00.000Z',
+      taskId: 'task-real', turnId: 'turn-real', payload: { status: 'completed', content: 'Xong rồi.' },
+    };
+    expect(findAutoFinalization([watchdog, final])).toBeNull();
+    expect(findCompletionSignal([watchdog, final])?.event.id).toBe(final.id);
+    expect(findFinalResponse([watchdog, final])?.text).toBe('Xong rồi.');
   });
 });
 

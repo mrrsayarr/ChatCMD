@@ -33,8 +33,7 @@ async fn schema_25_upgrade_preserves_tasks_and_persists_scoped_aliases() {
     old.pool().close().await;
 
     let (repo, report) = SqliteRepository::open(&path, 1).await.unwrap();
-    assert_eq!(CURRENT_SCHEMA_VERSION, 26);
-    assert_eq!(report.schema_version, 26);
+    assert_eq!(report.schema_version, CURRENT_SCHEMA_VERSION);
     let original: (String, i64, String) =
         sqlx::query_as("SELECT title,allow_execute,status FROM tasks WHERE id='task'")
             .fetch_one(repo.pool())

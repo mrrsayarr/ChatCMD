@@ -16,6 +16,10 @@ mod git_support;
 mod git_tests;
 mod identity;
 mod inputs;
+#[cfg(test)]
+mod mcp_finalizer_session_tests;
+#[cfg(test)]
+mod operational_telemetry_tests;
 mod persistence;
 mod plan_prompt;
 pub(crate) mod plan_prompt_persistence;
@@ -27,6 +31,7 @@ pub(crate) mod subagent_fallback;
 mod subagent_tests;
 mod subagents;
 mod task_serialization;
+mod telemetry_persistence;
 mod terminal_lifecycle;
 mod tool_event_projection;
 mod turn_file_changes;
@@ -57,6 +62,7 @@ use std::{
 };
 use tokio::sync::{Mutex, broadcast};
 
+use crate::operational_telemetry::OperationalTelemetryStore;
 use crate::websocket::AppEvent;
 pub(crate) const MANAGED_ARTIFACT_PREFIX: &str = "managed:v1:";
 pub(crate) use activity_control::{ActivityRegistry, StopActivityResult};
@@ -79,6 +85,7 @@ pub(crate) struct RuntimeHost {
     skills: SkillService,
     events: broadcast::Sender<AppEvent>,
     activities: ActivityRegistry,
+    telemetry_store: OperationalTelemetryStore,
     plan_prompts: PlanPromptRegistry,
     file_changes: TurnFileChangeTracker,
     subagent_registration_gate: Arc<Mutex<()>>,
@@ -115,6 +122,7 @@ impl RuntimeHost {
             skills,
             events,
             activities: ActivityRegistry::default(),
+            telemetry_store: OperationalTelemetryStore::new(),
             plan_prompts: PlanPromptRegistry::default(),
             file_changes: TurnFileChangeTracker::default(),
             subagent_registration_gate: Arc::new(Mutex::new(())),
@@ -373,6 +381,7 @@ impl RuntimeHost {
             self.activity_registry(),
             self.plan_prompt_registry(),
             self.telemetry_registry(),
+            self.operational_telemetry_store(),
             self.blob_store.clone(),
             self.events.clone(),
         )

@@ -27,6 +27,8 @@ impl RuntimeHost {
         let telemetry = self.telemetry.start(&context, tool);
         telemetry.set_phase(ToolPhase::Authorizing);
         let span = telemetry.span();
+        let started = std::time::Instant::now();
+        let telemetry_context = context.clone();
         let result = self
             .call_persisted_inner(tool, context, arguments, &telemetry)
             .instrument(span)
@@ -53,6 +55,14 @@ impl RuntimeHost {
             telemetry.mark_artifact_created();
         }
         let truncated = result.as_ref().ok().is_some_and(tool_result_is_truncated);
+        self.record_tool_telemetry(
+            &telemetry_context,
+            tool,
+            status,
+            error_code,
+            started.elapsed(),
+            result.as_ref().err(),
+        );
         telemetry.finish(status, usage, error_code, truncated);
         result
     }
@@ -564,11 +574,14 @@ impl RuntimeHost {
                 );
             }
         }
-        let key = safe_id(
-            "agent-event",
-            &context.agent_id,
-            &format!("{}\0{status}", context.request_id),
-        );
+        // Completion is idempotent per task+turn, not per requestId. This closes
+        // the race where two concurrent finalizers both pass the earlier check.
+        let key_scope = if status == "completed" {
+            format!("{}\0{}\0{status}", task_id.as_str(), turn_id.as_str())
+        } else {
+            format!("{}\0{status}", context.request_id)
+        };
+        let key = safe_id("agent-event", &context.agent_id, &key_scope);
         let event_kind = if status == "completed" {
             EventKind::Status
         } else {
@@ -583,7 +596,8 @@ impl RuntimeHost {
         let payload = json!({"tool": context.tool_name, "status": status, "content": content, "title": applied_title.as_deref(),
             "fileChanges": file_changes, "fileChangeTrackingIncomplete": file_change_tracking_incomplete,
             "fileChangeEventsDropped": file_change_events_dropped, "fileChangeSchemaVersion": 2});
-        self.repository
+        let inserted = self
+            .repository
             .append_timeline_events(&[TimelineEvent {
                 id: EventId::new(key.clone()).map_err(|error| invalid("eventId", error))?,
                 task_id: task_id.clone(),
@@ -598,14 +612,16 @@ impl RuntimeHost {
             }])
             .await
             .map_err(storage_error)?;
-        self.publish_event(
-            key,
-            event_kind.as_str(),
-            Some(task_id.as_str().to_owned()),
-            Some(session_id.as_str().to_owned()),
-            Some(turn_id.as_str().to_owned()),
-            payload,
-        );
+        if inserted > 0 {
+            self.publish_event(
+                key,
+                event_kind.as_str(),
+                Some(task_id.as_str().to_owned()),
+                Some(session_id.as_str().to_owned()),
+                Some(turn_id.as_str().to_owned()),
+                payload,
+            );
+        }
         Ok(
             json!({"accepted": true, "taskId": task_id.as_str(), "status": status, "titleUpdated": applied_title.is_some(), "title": applied_title}),
         )

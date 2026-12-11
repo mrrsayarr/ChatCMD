@@ -150,14 +150,28 @@ impl WorkspaceService {
         R: std::io::Read + Send + 'static,
         F: FnOnce() -> RuntimeResult<R> + Send + 'static,
     {
-        let target = self.creation_for(
-            path,
-            if options.overwrite {
-                PathAccess::Replace
-            } else {
-                PathAccess::Create
-            },
-        )?;
+        let target = self
+            .creation_for(
+                path,
+                if options.overwrite {
+                    PathAccess::Replace
+                } else {
+                    PathAccess::Create
+                },
+            )
+            .map_err(|error| {
+                if error.code == "not_found" {
+                    RuntimeError::new(
+                        "not_found",
+                        format!(
+                            "{}; check the parent directory and create it with fs_create_directory if needed",
+                            error.message
+                        ),
+                    )
+                } else {
+                    error
+                }
+            })?;
         let target_path = target.path();
         self.policy
             .authorize(&PolicyContext {
@@ -167,6 +181,21 @@ impl WorkspaceService {
                 destructive: target_path.exists() && options.overwrite,
             })
             .await?;
+        // Directory creation is intentionally non-recursive. Keep that contract
+        // but name the missing parent and the safe next action instead of
+        // surfacing a bare OS error.
+        if let Some(parent) = target_path.parent()
+            && !parent.as_os_str().is_empty()
+            && !parent.exists()
+        {
+            return Err(RuntimeError::new(
+                "not_found",
+                format!(
+                    "parent directory does not exist: {}; create it first with fs_create_directory",
+                    parent.display()
+                ),
+            ));
+        }
         let existing_target = if target_path.exists() {
             Some(self.existing_for(&target_path, PathAccess::Replace)?)
         } else {

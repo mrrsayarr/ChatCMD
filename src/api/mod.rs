@@ -45,6 +45,7 @@ mod task_controls;
 mod task_delete;
 mod task_execution_mode;
 pub(crate) mod task_views;
+mod telemetry;
 mod tunnels;
 mod updates;
 mod workspaces;
@@ -116,6 +117,11 @@ impl Problem {
             title: title.into(),
             detail: detail.into(),
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn status(&self) -> StatusCode {
+        self.status
     }
 }
 impl IntoResponse for Problem {
