@@ -27,9 +27,12 @@ mod coordination;
 mod dispatch_facts;
 mod grant_bootstrap;
 mod lifecycle;
+mod local_worker;
 mod registration;
 mod reports;
 mod watchdog;
+
+pub(in crate::runtime_host) use local_worker::LocalWorkerSupervisor;
 
 fn subagent_row_value(row: &sqlx::sqlite::SqliteRow) -> Value {
     let registered = row.get::<String, _>("registered_status");

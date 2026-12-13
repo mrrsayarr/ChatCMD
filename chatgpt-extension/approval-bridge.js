@@ -6,6 +6,13 @@ let approvalSocket = null;
 let approvalReconnectTimer = null;
 let approvalReconnectAttempt = 0;
 let approvalConnectionGeneration = 0;
+let approvalRevision = 0;
+
+function clearApprovalQueue() {
+  approvalRevision++;
+  approvalItems.clear();
+  void broadcastApprovalState().catch(() => undefined);
+}
 let approvalSoundEnabled = true;
 let approvalLanguage = 'en';
 
@@ -22,6 +29,7 @@ async function configureApprovalBridge(value) {
   if (!value) return;
   const next = localOrigin(value);
   if (next === approvalBaseUrl) return;
+  clearApprovalQueue();
   approvalBaseUrl = next;
   await chrome.storage.local.set({ [APPROVAL_BASE_URL_KEY]: next });
   approvalConnectionGeneration += 1;
@@ -61,6 +69,7 @@ function connectApprovalSocket() {
   };
 
   socket.onmessage = ({ data }) => {
+    if (approvalSocket !== socket) return;
     if (typeof data !== 'string') {
       socket.close();
       return;
@@ -73,7 +82,10 @@ function connectApprovalSocket() {
   socket.onclose = () => {
     if (heartbeatTimer) clearInterval(heartbeatTimer);
     heartbeatTimer = null;
-    if (approvalSocket === socket) approvalSocket = null;
+    if (approvalSocket === socket) {
+      approvalSocket = null;
+      clearApprovalQueue();
+    }
     if (generation === approvalConnectionGeneration) scheduleApprovalReconnect(generation);
   };
 }
@@ -97,25 +109,15 @@ async function handleApprovalEvent(event) {
     await resyncApprovalQueue();
     return;
   }
-  if (event.type === 'conversation.approval_resolved' && event.taskId) {
-    approvalItems.delete(conversationApprovalKey(event.taskId));
-    await broadcastApprovalState();
-    return;
-  }
-  if (event.type === 'approval.resolved' && event.taskId) {
-    const activityId = event.payload?.activityId;
-    if (activityId) approvalItems.delete(activityApprovalKey(event.taskId, activityId));
-    await broadcastApprovalState();
-    return;
-  }
-  if (event.type === 'plan.question_resolved') {
-    const questionId = event.payload?.questionId;
-    if (questionId) approvalItems.delete(planQuestionKey(questionId));
-    await broadcastApprovalState();
+  if (['conversation.approval_resolved', 'approval.resolved', 'plan.question_resolved'].includes(event.type)) {
+    // Invalidate in-flight reads before fetching the remaining pending items.
+    clearApprovalQueue();
+    await resyncApprovalQueue();
   }
 }
 
 async function resyncApprovalQueue() {
+  const revision = ++approvalRevision;
   try {
     const [conversations, activities, planQuestions] = await Promise.all([
       getJson(approvalBaseUrl, '/api/local/tasks/approvals/pending'),
@@ -124,7 +126,7 @@ async function resyncApprovalQueue() {
     ]);
     const next = new Map();
     for (const task of Array.isArray(conversations) ? conversations : []) {
-      if (!task?.id || task.allowExecute !== null) continue;
+      if (!task?.id || task.allowExecute !== null || task.status !== 'pending') continue;
       const item = {
         key: conversationApprovalKey(task.id),
         kind: 'conversation',
@@ -165,15 +167,17 @@ async function resyncApprovalQueue() {
       };
       next.set(item.key, item);
     }
+    if (revision !== approvalRevision) return;
     approvalItems.clear();
     for (const [key, item] of next) approvalItems.set(key, item);
     await broadcastApprovalState();
   } catch {
-    // The local app may be stopped, not authenticated yet, or reconnecting.
+    if (revision === approvalRevision) clearApprovalQueue();
   }
 }
 
 function configureApprovalSound(enabled) {
+  if (approvalSoundEnabled === (enabled !== false)) return;
   approvalSoundEnabled = enabled !== false;
   void broadcastApprovalState();
 }
@@ -190,14 +194,58 @@ async function broadcastChatGptLanguage() {
     { type: 'chatcmd-language-change', language: approvalLanguage }, { quiet: true }).catch(() => undefined)));
 }
 
-async function approvalBridgeState() {
-  return { items: sortedApprovalItems(), baseUrl: approvalBaseUrl, connected: Boolean(approvalSocket && approvalSocket.readyState === WebSocket.OPEN), soundEnabled: approvalSoundEnabled, language: approvalLanguage };
+function unexpired(item) {
+  const deadline = item.kind === 'plan' ? item.deadlineAtMs : Date.parse(item.deadlineUtc);
+  return Number.isFinite(deadline) && deadline > Date.now();
 }
 
-async function resolveGlobalApproval(message) {
-  const item = message?.item;
-  const decision = message?.decision;
-  if (!item?.taskId || !item?.kind) throw new Error('Yêu cầu phê duyệt không hợp lệ.');
+async function approvalBridgeState(sender, requestId) {
+  const tabId = sender?.tab?.id;
+  const connected = approvalSocket?.readyState === WebSocket.OPEN;
+  const state = { items: [], connected, soundEnabled: approvalSoundEnabled, language: approvalLanguage };
+  if (!connected || !approvalItems.size || !tabId || sender.frameId !== 0 || !requestId
+      || !isChatGptUrl(sender.url) || !isChatGptUrl(sender.tab.url)) return state;
+  const revision = approvalRevision;
+  const context = await requestContext(requestId);
+  if (!context || context.tabId !== tabId || localOrigin(context.localBaseUrl) !== approvalBaseUrl) return state;
+  const liveId = conversationIdFromUrl(sender.url);
+  if (liveId !== conversationIdFromUrl(sender.tab.url)) return state;
+  let taskId, turnId;
+  let conversationId = context.conversationId || conversationIdFromUrl(context.conversationUrl);
+  if (context.mode === 'subagent') {
+    const key = SUBAGENT_PREFIX + context.subagentId;
+    const binding = (await chrome.storage.session.get(key))[key];
+    if (!context.childTaskId || binding?.requestId !== requestId || binding.tabId !== tabId
+        || binding.attempt !== context.attempt) return state;
+    taskId = context.childTaskId;
+    if (![...approvalItems.values()].some(item => item.taskId === taskId && unexpired(item))) return state;
+    const worker = await subagentHeartbeatState(context);
+    if (!worker.active || worker.attempt !== context.attempt || !['pending', 'running'].includes(worker.status)) return state;
+  } else {
+    const request = await getJson(approvalBaseUrl, '/api/local/chatgpt/requests/' + encodeURIComponent(requestId));
+    if (request?.id !== requestId || request.status !== 'running' || request.hasFinalResponse || !request.taskId) return state;
+    taskId = request.taskId;
+    turnId = request.turnId;
+    conversationId = request.conversationId || conversationId;
+  }
+  if (conversationId && !isProvisionalConversationId(conversationId) && liveId !== conversationId) return state;
+  const current = await requestContext(requestId);
+  if (revision !== approvalRevision || approvalSocket?.readyState !== WebSocket.OPEN
+      || current?.tabId !== tabId || current.localBaseUrl !== context.localBaseUrl
+      || current.childTaskId !== context.childTaskId || current.attempt !== context.attempt) return state;
+  state.items = sortedApprovalItems().filter(item => item.taskId === taskId && unexpired(item)
+    && (!item.turnId || !turnId || item.turnId === turnId));
+  return state;
+}
+
+async function resolveGlobalApproval(message, sender) {
+  const { items } = await approvalBridgeState(sender, message.requestId);
+  const item = items.find(candidate => candidate.key === message.item?.key);
+  if (!item || item.taskId !== message.item.taskId || item.turnId !== message.item.turnId
+      || approvalItems.get(item.key) !== item || !unexpired(item)) {
+    throw new Error('Approval no longer belongs to this tab.');
+  }
+  const decision = message.decision;
   if (item.kind === 'conversation') {
     if (!['allow', 'reject'].includes(decision)) throw new Error('Quyết định phê duyệt đoạn trò chuyện không hợp lệ.');
     await postJson(approvalBaseUrl, `/api/local/tasks/${encodeURIComponent(item.taskId)}/${decision === 'allow' ? 'approve-execution' : 'reject-execution'}`, {});
@@ -238,11 +286,10 @@ async function resolveGlobalApproval(message) {
 }
 
 async function broadcastApprovalState() {
-  const payload = { type: 'chatcmd-global-approval-state', items: sortedApprovalItems(), soundEnabled: approvalSoundEnabled, language: approvalLanguage };
+  // Notify without disclosing any approval data. Only a live controller can request its scope.
   const tabs = await chatGptTabs();
-  await Promise.all(tabs.filter((tab) => tab.id).map(async (tab) => {
-    try { await sendToChatGpt(tab.id, payload, { quiet: true }); } catch { /* tab can still be loading */ }
-  }));
+  await Promise.allSettled(tabs.filter(tab => tab.id).map(tab =>
+    chrome.tabs.sendMessage(tab.id, { type: 'chatcmd-approval-refresh' })));
 }
 
 function sortedApprovalItems() {

@@ -527,6 +527,7 @@ dependencies = [
  "tray-icon",
  "uuid",
  "webbrowser",
+ "windows-sys 0.61.2",
  "winit",
  "winres",
  "zip",

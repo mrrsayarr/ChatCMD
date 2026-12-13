@@ -107,6 +107,7 @@ impl RuntimeHost {
         now: i64,
     ) -> RuntimeResult<()> {
         self.activities.cancel_task(child_task_id);
+        self.cancel_local_worker(child_task_id);
         let agent_id = sqlx::query_scalar::<_, String>("SELECT agent_id FROM tasks WHERE id=?")
             .bind(child_task_id)
             .fetch_optional(self.repository.pool())

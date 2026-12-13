@@ -183,3 +183,15 @@ Kullanılan kimlikler: `task-01bbfae3-427a-57f2-bbdd-b4971299525c`,
 ### Durum
 
 Runtime aktivasyonu ve gerçek OpenCode MCP dosya/terminal çağrıları: **PASS**.
+
+## Son doğrulama
+
+- Son test ikilisi target/phase25-verified.exe (0.1.0, SHA-256 başlangıcı 1bd159f734b0). Son kontrolde çalışan target/debug/chat-cmd-client.exe farklıydı (202559ff2249). Kurulu sürüm değiştirilmedi. Kod ve test görevleri iki Luna çalışanına ayrıldı. Windows ön incelemesi Terra ile yapıldı.
+- Altı istemci senaryosu tamamlandı. OpenCode ve Codex tam diziyi çalıştırdı. Kimliksiz çağrı reddedildikten sonra tek görev sürdü. Yeni Codex sürecinde iki taşıma, tek mantıksal oturum görüldü. Chrome görev ilerlemesi, sonuç ve yenileme, npm.cmd prefix ve yeniden başlatmadan sonra altı finalizer doğrulandı.
+- Chrome Diagnostics beş bölüm ve üç ekran genişliğinde geçti. Tanılama WebSocket bağlantısı 836 ms içinde yenilendi. Betikli işçilerde iki çocuk, izin reddi, atanma, okuma, finalizer, üst göreve birebir teslim ve yeniden başlatma doğrulandı. Gerçek ChatGPT alt sekmesi ve kurulu uzantının yeniden bağlanması doğrulanmadı.
+- Alt görev başlatma 77–93 ms. Betikli çocuklar için kuyruk 404/1242 ms, ilk araç 407/1245 ms. İşçiler sırayla çağrıldı. İkinci ölçüm test sırasını da içerir. agent_subagent_wait için grup başına 40 çağrıda önce ve sonra p95 boşta 52,9 → 56,9 ms, eşzamanlı Diagnostics okumalarında 62,4 → 58,2 ms. Tek koşudan hız kazancı çıkarılamaz.
+- Çalışan süreçte watchdog 100 satırlık sayfaları tarıyor. Tursuz, hareketsiz ve güvenle eşleştirilebilen görevler stale_task_without_turn ile kesiliyor. Gerçek başlangıç kodu ise chatcmd-storage/src/repository.rs içinde çalışan görevleri önceden kesiyor. İlk denemenin kopyasında iki kesinti ve iki korunmuş tamamlanma görüldü. Bu yol watchdog olayı üretmedi.
+
+Son ayrı testlerde uygulama 365 başarılı, 1 atlanan. MCP ve runtime 343 başarılı, 3 başarısız, 14 atlanan. Web 286, Chrome uzantısı 256, kısıtlı geçit 3 başarılı. Windows 1314 üç symlink testinin kurulumunu engelledi. Hiçbiri kapatılmadı. Yoğun paralel çalışmada iki SQLite havuz zaman aşımı görüldü. Dört test iş parçacığında tüm uygulama testleri geçti. Dolu portta yeni örnek 10048 ile çıktı. Çalışan ikili için yazma tanıtıcısı reddedildi. Yerinde değiştirme denenmedi.
+
+Referans kayıtları target/phase25-last.log, phase25-crates.log, phase25-verified-{cli,diag,gateway}.log ve phase25-bench-before.log dosyalarındadır. Ham veriler yerel kalmalıdır.

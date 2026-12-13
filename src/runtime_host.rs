@@ -90,6 +90,7 @@ pub(crate) struct RuntimeHost {
     events: broadcast::Sender<AppEvent>,
     activities: ActivityRegistry,
     telemetry_store: OperationalTelemetryStore,
+    local_workers: subagents::LocalWorkerSupervisor,
     plan_prompts: PlanPromptRegistry,
     file_changes: TurnFileChangeTracker,
     subagent_registration_gate: Arc<Mutex<()>>,
@@ -127,6 +128,7 @@ impl RuntimeHost {
             events,
             activities: ActivityRegistry::default(),
             telemetry_store: OperationalTelemetryStore::new(),
+            local_workers: subagents::LocalWorkerSupervisor::default(),
             plan_prompts: PlanPromptRegistry::default(),
             file_changes: TurnFileChangeTracker::default(),
             subagent_registration_gate: Arc::new(Mutex::new(())),
@@ -461,6 +463,27 @@ impl RuntimeApi for RuntimeHost {
         child_task_id: &'a str,
     ) -> BoxFuture<'a, RuntimeResult<bool>> {
         Box::pin(async move { RuntimeHost::heartbeat_subagent(self, child_task_id).await })
+    }
+
+    fn local_worker_requested(&self) -> bool {
+        RuntimeHost::local_worker_requested(self)
+    }
+
+    fn request_local_worker<'a>(
+        &'a self,
+        parent_context: &'a OperationContext,
+        registration: &'a Value,
+        delegated_prompt: &'a str,
+    ) -> BoxFuture<'a, RuntimeResult<Value>> {
+        Box::pin(async move {
+            RuntimeHost::request_local_worker(
+                self,
+                parent_context,
+                registration,
+                delegated_prompt,
+            )
+            .await
+        })
     }
 
     fn request_subagent_fallback<'a>(

@@ -98,6 +98,17 @@ fn terminal_state_and_source_freshness_are_server_owned() {
         evidence_status(&null_states, true),
         VerificationState::Unknown
     );
+    let incomplete = json!({
+        "exitCode": 0,
+        "sourceStateBefore": {"digest": "state-a", "complete": false},
+        "sourceStateAfter": {"digest": "state-a", "complete": false},
+        "sourceStateCurrent": {"digest": "state-a", "complete": false}
+    });
+    assert_eq!(
+        evidence_status(&incomplete, true),
+        VerificationState::Unknown,
+        "an incomplete snapshot can never be fresh evidence"
+    );
     let timeout = json!({"exitCode": null, "timedOut": true});
     assert_eq!(evidence_status(&timeout, true), VerificationState::Failed);
     let recovered = json!({"terminalState": "unknown", "exitCode": null});

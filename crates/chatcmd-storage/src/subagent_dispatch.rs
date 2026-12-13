@@ -21,6 +21,7 @@ pub fn normalize_route(value: Option<&str>) -> Option<&'static str> {
         "samplingTools" => Some("samplingTools"),
         "samplingText" => Some("samplingText"),
         "extensionFallback" => Some("extensionFallback"),
+        "localWorker" => Some("localWorker"),
         _ => None,
     }
 }

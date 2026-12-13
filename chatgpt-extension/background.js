@@ -13,13 +13,13 @@ void reconcileOpenChatGptIdentities();
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (!message || typeof message !== 'object') return false;
   if (message.type === 'chatcmd-approval-state-request') {
-    void approvalBridgeState()
+    void approvalBridgeState(sender, message.requestId)
       .then((state) => sendResponse({ ok: true, ...state }))
       .catch((error) => sendResponse({ ok: false, error: errorMessage(error) }));
     return true;
   }
   if (message.type === 'chatcmd-approval-decision') {
-    void resolveGlobalApproval(message)
+    void resolveGlobalApproval(message, sender)
       .then((result) => sendResponse({ ok: true, ...result }))
       .catch((error) => sendResponse({ ok: false, error: errorMessage(error) }));
     return true;

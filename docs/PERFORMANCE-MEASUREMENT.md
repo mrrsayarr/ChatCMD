@@ -63,3 +63,44 @@ call on its validation host).
 
 No claim of improvement is made: this phase adds best-effort persistence, and
 the overhead is bounded by the queue design rather than eliminated.
+
+## Phase 2.6.1 source-state measurement and optimization
+
+Method: `command_source_state::tests::records_snapshot_cost_for_bounded_fixtures`
+(marked ignored, run explicitly with `--ignored --nocapture`), release profile,
+three samples per fixture, median reported, disposable temp directories. The
+real workspace measurement is read-only and uses `CHATCMD_BENCH_ROOT`.
+
+Release medians observed across two runs (host load varied):
+
+| Fixture | Median per snapshot |
+| --- | --- |
+| 200 files × 1 KiB (0.2 MB) | 25–42 ms |
+| 2,000 files × 8 KiB (16 MB) | 276–354 ms |
+| 5,000 files × 16 KiB (80 MB) | 618–723 ms |
+| Real ChatCMD workspace | 150–257 ms |
+
+`command_run` captures this twice (before and after), so the real workspace cost
+is roughly 300–500 ms per command before process time. `node --version` alone
+measured 46–75 ms. The cost scales with file count (per-file metadata/open
+latency, roughly 125–200 microseconds per file on this host), not primarily with
+the 256 MiB byte cap.
+
+Implemented optimization (minimum change):
+
+- When the before snapshot is already incomplete, the after snapshot is skipped.
+  Freshness evidence requires `complete=true` in both snapshots, so a second
+  scan cannot change the verification outcome.
+- When the process failed to spawn, the before snapshot is reused as the after
+  snapshot because no process existed to change the source.
+
+Measured effect on a forced-incomplete fixture (16 MB fixture, 8 MB budget):
+one capture 204 ms, two captures 406 ms → the optimization saves about
+**202 ms per command** (about 50% of source-state cost) for that scope.
+Complete workspaces keep both snapshots and showed no regression.
+
+Rejected alternatives: metadata-only caching would miss a same-size content
+change with a restored mtime (covered by
+`snapshot_detects_same_size_change_with_restored_mtime`), and parallel hashing
+would either change the digest algorithm or require buffering large contents.
+Debug-profile numbers are 2–3x slower and were not used for claims.

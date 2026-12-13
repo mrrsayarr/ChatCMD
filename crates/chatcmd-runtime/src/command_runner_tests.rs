@@ -146,6 +146,10 @@ async fn spawn_failure_and_output_flood_remain_bounded() {
     assert_eq!(failed.terminal_state, CommandTerminalState::SpawnFailed);
     assert_eq!(failed.exit_code, None);
     assert!(!failed.stderr.is_empty());
+    assert_eq!(
+        failed.source_state_before, failed.source_state_after,
+        "a process that never spawned cannot change the source state"
+    );
 
     #[cfg(windows)]
     let flood_script = "$s='界' * 10000; [Console]::OutputEncoding=[Text.Encoding]::UTF8; [Console]::Out.Write($s)";

@@ -35,6 +35,19 @@ pub(super) async fn capture_source_state(root: PathBuf) -> CommandSourceState {
 }
 
 fn capture(root: &Path) -> CommandSourceState {
+    capture_bounded(root, MAX_FILES, MAX_BYTES)
+}
+
+#[cfg(test)]
+pub(super) fn capture_with_budget(
+    root: &Path,
+    max_files: u64,
+    max_bytes: u64,
+) -> CommandSourceState {
+    capture_bounded(root, max_files, max_bytes)
+}
+
+fn capture_bounded(root: &Path, max_files: u64, max_bytes: u64) -> CommandSourceState {
     let mut paths = Vec::new();
     let filter_root = root.to_owned();
     let walker = WalkBuilder::new(root)
@@ -53,7 +66,7 @@ fn capture(root: &Path) -> CommandSourceState {
             Ok(_) => {}
             Err(_) => limitation = Some("one or more source paths could not be enumerated"),
         }
-        if paths.len() > usize::try_from(MAX_FILES).unwrap_or(usize::MAX) {
+        if paths.len() > usize::try_from(max_files).unwrap_or(usize::MAX) {
             limitation = Some("source snapshot exceeded the file-count budget");
             break;
         }
@@ -82,7 +95,7 @@ fn capture(root: &Path) -> CommandSourceState {
             continue;
         }
         files_scanned = files_scanned.saturating_add(1);
-        if files_scanned > MAX_FILES {
+        if files_scanned > max_files {
             limitation = Some("source snapshot exceeded the file-count budget");
             break;
         }
@@ -106,7 +119,7 @@ fn capture(root: &Path) -> CommandSourceState {
             limitation = Some("source scope contains an unsupported special file");
             break;
         }
-        if bytes_hashed.saturating_add(metadata.len()) > MAX_BYTES {
+        if bytes_hashed.saturating_add(metadata.len()) > max_bytes {
             limitation = Some("source snapshot exceeded the byte budget");
             break;
         }
@@ -232,5 +245,101 @@ mod tests {
         assert_ne!(source_changed.digest, rules_changed.digest);
         std::fs::write(directory.path().join("target/output"), "generated two").expect("output");
         assert_eq!(rules_changed.digest, capture(directory.path()).digest);
+    }
+
+    #[test]
+    fn snapshot_detects_same_size_change_with_restored_mtime() {
+        let directory = TempDir::new().expect("temporary directory");
+        let path = directory.path().join("source.rs");
+        std::fs::write(&path, "aaaa").expect("seed source");
+        let first = capture(directory.path());
+        let modified = std::fs::metadata(&path)
+            .expect("source metadata")
+            .modified()
+            .expect("source mtime");
+
+        std::fs::write(&path, "bbbb").expect("same-size content change");
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .expect("open source")
+            .set_modified(modified)
+            .expect("restore mtime");
+
+        let second = capture(directory.path());
+        assert_ne!(
+            first.digest, second.digest,
+            "content hashing must not trust size+mtime alone"
+        );
+    }
+
+    #[test]
+    #[ignore = "manual bounded source-state benchmark"]
+    fn records_snapshot_cost_for_bounded_fixtures() {
+        for (files, size) in [
+            (200_usize, 1024_usize),
+            (2_000, 8 * 1024),
+            (5_000, 16 * 1024),
+        ] {
+            let directory = TempDir::new().expect("temporary directory");
+            let payload = vec![b'x'; size];
+            for index in 0..files {
+                std::fs::write(
+                    directory.path().join(format!("file-{index:05}.rs")),
+                    &payload,
+                )
+                .expect("fixture file");
+            }
+            let mut samples = Vec::new();
+            for _ in 0..3 {
+                let started = std::time::Instant::now();
+                let state = capture(directory.path());
+                samples.push(started.elapsed());
+                assert!(state.complete, "{:?}", state.limitation);
+                assert_eq!(state.files_scanned, files as u64);
+            }
+            samples.sort();
+            println!(
+                "source-state fixture files={files} bytes_per_file={size} total_bytes={} median={:?}",
+                files * size,
+                samples[1]
+            );
+        }
+        let directory = TempDir::new().expect("temporary directory");
+        let payload = vec![b'x'; 8 * 1024];
+        for index in 0..2_000 {
+            std::fs::write(
+                directory.path().join(format!("file-{index:05}.rs")),
+                &payload,
+            )
+            .expect("fixture file");
+        }
+        let incomplete = capture_with_budget(directory.path(), MAX_FILES, 8 * 1024 * 1024);
+        assert!(
+            !incomplete.complete,
+            "fixture must exceed the forced budget"
+        );
+        let one = std::time::Instant::now();
+        let _ = capture_with_budget(directory.path(), MAX_FILES, 8 * 1024 * 1024);
+        let one_capture = one.elapsed();
+        let two = std::time::Instant::now();
+        let _ = capture_with_budget(directory.path(), MAX_FILES, 8 * 1024 * 1024);
+        let _ = capture_with_budget(directory.path(), MAX_FILES, 8 * 1024 * 1024);
+        let two_captures = two.elapsed();
+        println!(
+            "source-state incomplete fixture files=2000 bytes_per_file=8192 one_capture={one_capture:?} two_captures={two_captures:?}"
+        );
+
+        if let Ok(root) = std::env::var("CHATCMD_BENCH_ROOT") {
+            let mut samples = Vec::new();
+            for _ in 0..3 {
+                let started = std::time::Instant::now();
+                let state = capture(std::path::Path::new(&root));
+                samples.push(started.elapsed());
+                assert!(state.complete, "{:?}", state.limitation);
+            }
+            samples.sort();
+            println!("source-state workspace root={root} median={:?}", samples[1]);
+        }
     }
 }

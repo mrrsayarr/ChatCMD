@@ -95,6 +95,27 @@ pub trait RuntimeApi: Send + Sync {
         delegated_prompt: &'a str,
     ) -> BoxFuture<'a, RuntimeResult<Value>>;
 
+    /// Whether the host explicitly opted into local CLI worker dispatch.
+    fn local_worker_requested(&self) -> bool {
+        false
+    }
+
+    /// Launch an explicitly configured local CLI worker. Implementations fail
+    /// closed when the provider/model/endpoint configuration is incomplete.
+    fn request_local_worker<'a>(
+        &'a self,
+        _parent_context: &'a OperationContext,
+        _registration: &'a Value,
+        _delegated_prompt: &'a str,
+    ) -> BoxFuture<'a, RuntimeResult<Value>> {
+        Box::pin(async {
+            Err(RuntimeError::new(
+                "local_worker_unavailable",
+                "local worker dispatch is not configured",
+            ))
+        })
+    }
+
     /// Persist server-owned dispatch facts (route, requested hint, verified
     /// sampling model). Default no-op keeps stub runtimes source-compatible.
     fn record_subagent_dispatch<'a>(

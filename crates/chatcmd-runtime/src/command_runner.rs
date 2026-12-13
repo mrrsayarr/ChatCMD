@@ -279,7 +279,21 @@ impl CommandExecutionService {
             }
         };
         result.source_state_before = Some(source_state_before);
-        result.source_state_after = Some(capture_source_state(result.cwd.clone()).await);
+        result.source_state_after = if result.terminal_state == CommandTerminalState::SpawnFailed {
+            // No process existed, so nothing could have changed the source.
+            result.source_state_before.clone()
+        } else if result
+            .source_state_before
+            .as_ref()
+            .is_some_and(|state| !state.complete)
+        {
+            // Freshness evidence already requires complete=true. A second full
+            // scan cannot change that outcome and would only double the cost in
+            // the largest workspaces.
+            None
+        } else {
+            Some(capture_source_state(result.cwd.clone()).await)
+        };
         result
     }
 }

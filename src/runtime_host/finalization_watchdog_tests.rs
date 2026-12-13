@@ -440,3 +440,43 @@ async fn late_finalizer_after_auto_finalization_completes_the_turn() {
     assert_eq!(payloads[1]["status"], "completed");
     assert_eq!(payloads[1]["content"], "final answer");
 }
+
+#[tokio::test]
+async fn active_browser_request_prevents_turn_interruption() {
+    let (host, agent_id, _directory) = test_host().await;
+    let now = now_ms();
+    insert_running_turn(
+        &host,
+        &agent_id,
+        "task-browser-turn",
+        "turn-browser",
+        now - OLD_MS,
+        now - OLD_MS,
+    )
+    .await;
+    sqlx::query("INSERT INTO chatgpt_bridge_requests(id,task_id,turn_id,agent_id,model,user_content,submitted_content,status,created_at_ms,updated_at_ms) VALUES('browser-turn-request','task-browser-turn','turn-browser',?,'Auto','Hello','Hello','running',?,?)")
+        .bind(&agent_id)
+        .bind(now - OLD_MS)
+        .bind(now - OLD_MS)
+        .execute(host.repository.pool())
+        .await
+        .expect("insert active browser request");
+
+    host.auto_finalize_stale_turns(GRACE)
+        .await
+        .expect("finalization watchdog");
+
+    assert_eq!(task_status(&host, "task-browser-turn").await, "running");
+    assert!(status_payloads(&host, "task-browser-turn").await.is_empty());
+
+    sqlx::query(
+        "UPDATE chatgpt_bridge_requests SET status='completed' WHERE id='browser-turn-request'",
+    )
+    .execute(host.repository.pool())
+    .await
+    .expect("complete browser request");
+    host.auto_finalize_stale_turns(GRACE)
+        .await
+        .expect("finalization watchdog after browser end");
+    assert_eq!(task_status(&host, "task-browser-turn").await, "interrupted");
+}

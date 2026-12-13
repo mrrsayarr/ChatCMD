@@ -13,6 +13,50 @@
   let approvalAudio = null;
   let previousTitle = null;
   let countdownTimer = null;
+  let revision = 0;
+  let owner = null;
+  let ownerPath = '';
+  let lastCheck = 0;
+  // Reinjection after an extension reload may leave an orphaned shadow host.
+  document.getElementById(ROOT_ID)?.remove();
+
+  function activeId() {
+    const controller = globalThis.ChatCmdController;
+    try {
+      if (!chrome.runtime?.id || !controller?.current()) return null;
+    } catch { return null; }
+    const active = controller.active;
+    return active?.liveRunner && !active.stopRequested && !active.resultReported ? active.id : null;
+  }
+
+  function fresh(item) {
+    const deadline = item.kind === 'plan' ? Number(item.deadlineAtMs) : Date.parse(item.deadlineUtc);
+    return Number.isFinite(deadline) && deadline > Date.now();
+  }
+
+  async function refresh() {
+    const check = ++revision;
+    const requestId = activeId();
+    const path = location.pathname;
+    if (!requestId) { if (owner) render([]); return; }
+    lastCheck = Date.now();
+    try {
+      const message = await globalThis.ChatCmdRuntime.sendMessage({ type: 'chatcmd-approval-state-request', requestId });
+      if (check !== revision) return;
+      if (!message?.ok || requestId !== activeId() || location.pathname !== path) return render([]);
+      if (owner === requestId && items.length && items[0].key === message.items?.[0]?.key
+          && ownerPath === path && fresh(items[0]) && message.language === language) {
+        approvalSoundEnabled = message.soundEnabled !== false;
+        items = message.items.filter(fresh);
+        if (items[0]?.key !== message.items[0].key) render([]);
+        return;
+      }
+      if (owner) render([]);
+      owner = requestId;
+      ownerPath = path;
+      render(message.items, message.soundEnabled, message.language);
+    } catch { if (check === revision) render([]); }
+  }
 
   function ensureRoot() {
     let host = document.getElementById(ROOT_ID);
@@ -29,14 +73,14 @@
     approvalSoundEnabled = soundEnabled !== false;
     language = nextLanguage === 'vi' ? 'vi' : 'en';
     const tr = (en, vi) => language === 'vi' ? vi : en;
-    items = Array.isArray(nextItems) ? nextItems : [];
+    items = Array.isArray(nextItems) ? nextItems.filter(fresh) : [];
     const current = items[0];
-    const shadow = ensureRoot();
     if (countdownTimer) clearInterval(countdownTimer);
     countdownTimer = null;
 
     if (!current) {
-      shadow.replaceChildren();
+      document.getElementById(ROOT_ID)?.remove();
+      owner = null;
       busy = false;
       error = '';
       rejecting = false;
@@ -49,6 +93,7 @@
       return;
     }
 
+    const shadow = ensureRoot();
     if (previousTitle === null) previousTitle = document.title;
     document.title = current.kind === 'plan' ? `${tr('AI needs more information', 'AI cần thêm thông tin')} · ChatCMD` : `${tr('Approval required', 'Xin phê duyệt')} · ChatCMD`;
     if (lastSoundKey !== current.key) {
@@ -126,12 +171,21 @@
       button.addEventListener('click', () => void handleAction(button.dataset.action));
     }
     updateTimer(shadow, current);
-    countdownTimer = setInterval(() => updateTimer(shadow, current), 250);
+    countdownTimer = setInterval(() => {
+      if (!fresh(current) || owner !== activeId() || location.pathname !== ownerPath) {
+        revision++;
+        render([]);
+        return;
+      }
+      updateTimer(shadow, current);
+      if (Date.now() - lastCheck > 3000) void refresh();
+    }, 250);
   }
 
   async function handleAction(action) {
     const current = items[0];
     if (!current || busy) return;
+    if (!fresh(current) || owner !== activeId() || location.pathname !== ownerPath) return render([]);
     if (action === 'reject') {
       rejecting = true;
       error = '';
@@ -159,7 +213,7 @@
           payload = { type: 'chatcmd-approval-decision', item: current, answerKind: 'custom', answerText: reason.trim() };
         }
       }
-      const response = await globalThis.ChatCmdRuntime.sendMessage(payload);
+      const response = await globalThis.ChatCmdRuntime.sendMessage({ ...payload, requestId: owner });
       if (!response?.ok) throw new Error(response?.error || (language === 'vi' ? 'Không thể gửi quyết định phê duyệt tới ChatCMD.' : 'Could not send the approval decision to ChatCMD.'));
       items = items.filter((item) => item.key !== current.key);
       rejecting = false;
@@ -200,16 +254,14 @@
   function shortId(value) { const text = String(value || ''); return text.length > 18 ? `${text.slice(0, 8)}…${text.slice(-7)}` : text; }
   function escapeHtml(value) { return String(value ?? '').replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]); }
 
-  chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
-    if (message?.type !== 'chatcmd-global-approval-state') return false;
-    render(message.items, message.soundEnabled, message.language);
-    sendResponse({ ok: true });
+  chrome.runtime.onMessage.addListener((message) => {
+    if (message?.type === 'chatcmd-approval-refresh') queueMicrotask(refresh);
+    // The controller accepts or rejects the run in a separate message listener.
+    if (message?.type === 'chatcmd-chatgpt-run') setTimeout(refresh, 0);
     return false;
   });
 
-  void globalThis.ChatCmdRuntime.sendMessage({ type: 'chatcmd-approval-state-request' }, (response) => {
-    if (response?.ok) render(response.items, response.soundEnabled, response.language);
-  });
-
+  window.addEventListener('pagehide', () => { revision++; render([]); });
+  queueMicrotask(refresh);
   globalThis.ChatCmdGlobalApprovalUi = Object.freeze({ render });
 })();

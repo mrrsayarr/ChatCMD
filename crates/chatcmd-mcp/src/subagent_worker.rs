@@ -51,6 +51,19 @@ pub(super) async fn dispatch_registered_subagent(
     let delegated_prompt = format!("{}\n\n{}", request.trim(), marker);
     let sampling = peer.peer_info().is_some_and(|info| info.capabilities.sampling.is_some());
 
+    if runtime.local_worker_requested() {
+        let launched = runtime
+            .request_local_worker(&parent_context, &registration, &delegated_prompt)
+            .await?;
+        record_dispatch(&runtime, &child_task_id, &requested_model, "localWorker", &None).await;
+        return Ok(dispatch_response(
+            registration,
+            &requested_model,
+            "localWorker",
+            launched,
+        ));
+    }
+
     if !sampling {
         let fallback = runtime
             .request_subagent_fallback(&parent_context, &registration, &delegated_prompt)

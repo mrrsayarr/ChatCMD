@@ -3,7 +3,7 @@
 /// `CreateProcess` only appends `.exe` to an extensionless name, while common
 /// tooling such as npm is installed as `npm.cmd`. Linux behavior is unchanged:
 /// the executable string is passed through exactly as before.
-fn resolve_executable(executable: &str) -> PathBuf {
+pub fn resolve_executable(executable: &str) -> PathBuf {
     #[cfg(windows)]
     {
         windows_executable::resolve(executable)

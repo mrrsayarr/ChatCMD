@@ -47,3 +47,28 @@ Focused verification on 2026-12-13:
 - `subagent_tests::regression::renewed_lease_wins_against_a_watchdog_using_an_old_snapshot`: 1 passed.
 
 The separate report of a phantom running task created around an unsynchronized `fs_list` request is being handled in task identity/creation work. This change does not address or claim to fix it. No live production database was read or changed as part of this implementation, and live OpenCode/Codex acceptance remains unverified here.
+
+## Browser-backed turns (Phase 2.6.2)
+
+The turn-based watchdog path previously checked in-flight MCP tools, subagents
+and terminal sessions, but not an active ChatGPT browser bridge request. A
+browser-backed model can reason for longer than the grace period without writing
+an MCP timeline event, so a live browser turn could be released as
+`interrupted`.
+
+The fix mirrors the existing no-turn protection: a task is skipped while
+`chatgpt_bridge_requests` has `queued`, `running` or `stop_requested` for the
+task or its active conversation. The bridge request is an existing authoritative
+route signal; it is not treated as proof of model reasoning and does not change
+the timeout.
+
+Reproduction: `active_browser_request_prevents_turn_interruption` failed before
+the fix (`left: interrupted`, `right: running`), passes after it, and still
+verifies that the same task is released as `interrupted` once the browser
+request is terminal. The added check runs once per stale candidate per 5-second
+watchdog pass and uses the existing bridge-request indexes.
+
+Long-running MCP model reasoning without tool calls still has no reliable
+transport-neutral activity signal. That case keeps the bounded recoverable state:
+the task is released as `interrupted`, never as success, and a late finalizer or
+reconnect can recover it.

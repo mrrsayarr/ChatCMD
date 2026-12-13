@@ -131,6 +131,7 @@ impl RuntimeHost {
                 if self.activities.has_active_task(&task_id)
                     || self.has_active_subagent_work(&task_id, &turn_id).await?
                     || self.has_live_terminal_session(&task_id).await?
+                    || self.has_active_browser_request(&task_id).await?
                 {
                     continue;
                 }
@@ -280,6 +281,21 @@ impl RuntimeHost {
             payload,
         );
         Ok(true)
+    }
+
+    /// A browser-backed ChatGPT generation produces no MCP timeline events while
+    /// the model is reasoning. Its bridge request is the authoritative sign that
+    /// the route is still active, so inactivity must not interrupt it.
+    async fn has_active_browser_request(&self, task_id: &str) -> RuntimeResult<bool> {
+        let active = sqlx::query_scalar::<_, i64>(
+            "SELECT EXISTS(SELECT 1 FROM chatgpt_bridge_requests r LEFT JOIN chatgpt_conversations c ON c.active_request_id=r.id WHERE (r.task_id=? OR c.task_id=?) AND r.status IN ('queued','running','stop_requested'))",
+        )
+        .bind(task_id)
+        .bind(task_id)
+        .fetch_one(self.repository.pool())
+        .await
+        .map_err(watchdog_storage_error)?;
+        Ok(active != 0)
     }
 
     async fn has_active_subagent_work(&self, task_id: &str, turn_id: &str) -> RuntimeResult<bool> {
