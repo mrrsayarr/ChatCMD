@@ -28,9 +28,9 @@ impl RuntimeHost {
         context: &OperationContext,
         tool: &str,
         status: ToolStatus,
-        error_code: Option<&str>,
         elapsed: Duration,
         error: Option<&RuntimeError>,
+        correlation: serde_json::Value,
     ) {
         let outcome = match status {
             ToolStatus::Success => "success",
@@ -52,7 +52,9 @@ impl RuntimeHost {
             "tool",
             &format!("{}\0{}\0{tool}", context.agent_id, context.request_id),
         );
-        let message = error.and_then(|error| sanitize_message(&error.message));
+        // Runtime error text can embed argv, paths, response bodies or access links.
+        // Keep the structured code and category instead of storing free-form text.
+        let message = None;
         self.telemetry_store.record(TelemetryRecord {
             event_id,
             occurred_at_ms: crate::operational_telemetry::now_ms(),
@@ -62,7 +64,7 @@ impl RuntimeHost {
             operation: tool.to_owned(),
             tool_name: Some(tool.to_owned()),
             category,
-            error_code: error_code.map(str::to_owned),
+            error_code: error.map(|e| e.code.clone()),
             outcome,
             duration_ms: Some(duration_ms),
             task_id: context.task_id.clone(),
@@ -72,7 +74,7 @@ impl RuntimeHost {
             execution_route: Some("mcp".to_owned()),
             retryable,
             message,
-            details: None,
+            details: sanitize_details(&correlation),
         });
     }
 

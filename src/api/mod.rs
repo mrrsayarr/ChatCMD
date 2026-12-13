@@ -29,8 +29,8 @@ mod chatgpt_router_tests;
 mod chatgpt_support;
 #[cfg(test)]
 mod chatgpt_tests;
-mod data;
 mod custom_fonts;
+mod data;
 mod folders;
 mod overview;
 mod plan_questions;
@@ -45,6 +45,8 @@ mod task_controls;
 mod task_delete;
 mod task_execution_mode;
 pub(crate) mod task_views;
+mod diagnostics_health;
+mod diagnostics_timeline;
 mod telemetry;
 mod tunnels;
 mod updates;

@@ -114,7 +114,7 @@ Các Git method được thiết kế để tránh shell interpolation và truy�
 | `git_log` | `cwd?`, `count?`, `path?` | Xem lịch sử commit có giới hạn số lượng; có thể lọc theo path. |
 | `git_branch` | `cwd?`, Git limits | Liệt kê branch bằng format machine-readable. |
 | `git_show` | `revision`, `cwd?`, `path?` | Xem nội dung của một revision/commit đã được validate; có thể lọc theo path. |
-| `git_commit` | `message`, `cwd?`, `all?`, `paths?` | Tạo Git commit không qua shell interpolation. Phải chọn đúng một phạm vi: `paths` chuẩn hóa, không rỗng hoặc `all=true`; `all` mặc định `false`, chỉ commit thay đổi đã stage và fail closed nếu còn unstaged/untracked. Runtime từ chối preview cũ, staged path ngoài scope, đường dẫn mơ hồ và file được chọn có cả staged/unstaged changes. |
+| `git_commit` | `message`, `cwd?`, `all?`, `paths?` | Tạo Git commit không qua shell interpolation. Phải chọn đúng một phạm vi: `paths` chuẩn hóa, không rỗng hoặc `all=true`; `all` mặc định `false`, khi bật sẽ tự stage cả thay đổi tracked và untracked. Kiểm tra phạm vi với previewOnly và ràng buộc bằng expectedPreview. Runtime từ chối preview cũ, staged path ngoài scope, đường dẫn mơ hồ và file được chọn có cả staged/unstaged changes. |
 
 Mọi Git method nhận thêm `outputMode` (`inline` hoặc `inlineOrArtifact`),
 `maxOutputBytes`, `maxStderrBytes`, `timeoutMs`, `maxRuntimeMs`,

@@ -7,11 +7,9 @@ const SUBAGENT_PREFIX = 'chatcmd-subagent:';
 const LOG_KEY = 'chatcmd-extension-logs';
 const MAX_LOGS = 200;
 const CHATGPT_HOME = 'https://chatgpt.com/';
-
 importScripts('background-io.js', 'background-tabs.js', 'approval-bridge.js', 'background-recovery.js', 'background-capture.js', 'background-clock.js', 'background-subagent-heartbeat.js', 'background-subagent-failure.js', 'compact-protocol.js', 'background-compact-destination.js', 'background-compact.js');
 setTimeout(() => void recoverContentScriptsOnStartup(), 200);
 void reconcileOpenChatGptIdentities();
-
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (!message || typeof message !== 'object') return false;
   if (message.type === 'chatcmd-approval-state-request') {
@@ -27,6 +25,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
   if (message.type === 'chatcmd-local-command') {
+    if (message.action === 'diagnostics-status') {
+      reportDiagnosticTabStatus(sendResponse);
+      return true;
+    }
     if (message.localBaseUrl) void configureApprovalBridge(message.localBaseUrl).catch(() => undefined);
     if (typeof message.approvalSoundEnabled === 'boolean') configureApprovalSound(message.approvalSoundEnabled);
     if (typeof message.language === 'string') configureApprovalLanguage(message.language);
@@ -133,15 +135,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
   return false;
 });
-
 chrome.tabs.onRemoved.addListener((tabId) => {
   setTimeout(() => void handleClosedTab(tabId), 400);
 });
-
 chrome.tabs.onReplaced.addListener((addedTabId, removedTabId) => {
   void migrateTabBindings(removedTabId, addedTabId);
 });
-
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   if (!changeInfo.url || !isChatGptUrl(changeInfo.url)) return;
   const tabUrl = tab?.url || changeInfo.url;
@@ -228,6 +227,8 @@ async function startSubagentRequestOnce(message) {
       subagentId: message.subagentId,
       childTaskId: message.childTaskId,
       attempt,
+      connectedAppId: message.connectedAppId,
+      connectedApp: typeof message.connectedApp === 'string' ? message.connectedApp : null,
       conversationUrl: message.conversationUrl ? target : null,
     },
     [subagentKey]: { requestId, tabId: tab.id, attempt },
@@ -246,6 +247,9 @@ async function startSubagentRequestOnce(message) {
     requestId,
     submittedContent: message.submittedContent,
     model: message.model || 'Auto',
+    connectedAppId: message.connectedAppId,
+    connectedApp: typeof message.connectedApp === 'string' ? message.connectedApp : undefined,
+    requireConnectedApp: true,
   });
 }
 

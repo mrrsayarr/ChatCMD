@@ -20,15 +20,15 @@ const MAX_PAGE_SIZE: i64 = 200;
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct RangeQuery {
-    from_ms: Option<i64>,
-    to_ms: Option<i64>,
+    pub(super) from_ms: Option<i64>,
+    pub(super) to_ms: Option<i64>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct EventsQuery {
-    from_ms: Option<i64>,
-    to_ms: Option<i64>,
+    pub(super) from_ms: Option<i64>,
+    pub(super) to_ms: Option<i64>,
     severity: Option<String>,
     component: Option<String>,
     category: Option<String>,
@@ -39,7 +39,7 @@ pub(super) struct EventsQuery {
     page_size: Option<i64>,
 }
 
-fn bounded_range(from_ms: Option<i64>, to_ms: Option<i64>) -> Result<(i64, i64), Problem> {
+pub(super) fn bounded_range(from_ms: Option<i64>, to_ms: Option<i64>) -> Result<(i64, i64), Problem> {
     let now = crate::operational_telemetry::now_ms();
     let to_ms = to_ms.unwrap_or(now);
     let from_ms = from_ms.unwrap_or_else(|| to_ms.saturating_sub(DEFAULT_RANGE_MS));
@@ -147,3 +147,7 @@ fn event_json(event: StoredTelemetryEvent) -> Value {
 #[cfg(test)]
 #[path = "telemetry_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "diagnostics_profiler_tests.rs"]
+mod profiler_tests;

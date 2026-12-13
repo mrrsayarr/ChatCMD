@@ -139,6 +139,21 @@ async fn known_turn_wins_over_another_tasks_matching_message() {
     let (host, agent, _directory) = test_host().await;
     seed_bridge(&host, &agent, ORIGINAL, "previous message", 0, true).await;
     seed_bridge(&host, &agent, "task-other", "commit", 0, true).await;
+    let mut sync = turn_context(
+        "known-turn-user-message",
+        &agent,
+        "agent_user_message",
+        "known-turn",
+        "openai:original",
+    );
+    sync.task_id = Some(ORIGINAL.to_owned());
+    host.call_persisted(
+        "agent_user_message",
+        sync,
+        json!({"content":"previous message"}),
+    )
+    .await
+    .expect("establish the synchronized turn before continuation");
     let mut bound = turn_context(
         "bind-turn",
         &agent,

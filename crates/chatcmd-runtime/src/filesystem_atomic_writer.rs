@@ -12,6 +12,11 @@ use std::{
 
 pub(super) const WRITE_BUFFER_BYTES: usize = 64 * 1024;
 
+/// Serializes the expected-version recheck and commit inside this process.
+/// Without it two writers can both pass the recheck before either replaces the
+/// target. Cross-process writers still rely on the atomic replace.
+static VERSIONED_WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[derive(Debug)]
 pub(super) struct CommitOutcome {
     pub created: bool,
@@ -89,6 +94,11 @@ pub(super) fn write_reader<R: Read>(
     debug_test_pause_before_commit()?;
     target.revalidate_parent()?;
     let target_path = target.path();
+    let _version_guard = options.expected_version.as_ref().map(|_| {
+        VERSIONED_WRITE_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    });
     if let Some(expected) = options.expected_version.as_deref() {
         workspace.verify_expected_version_blocking(
             &target_path,

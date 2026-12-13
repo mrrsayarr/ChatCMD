@@ -5,7 +5,7 @@ use chatcmd_core::{
 use chatcmd_runtime::{OperationContext, RuntimeError, RuntimeResult};
 use uuid::Uuid;
 
-use super::{RuntimeHost, invalid, now_ms, storage_error};
+use super::{RuntimeHost, invalid, now_ms, storage_error, user_message};
 
 #[path = "identity_bridge.rs"]
 mod bridge;
@@ -67,7 +67,7 @@ impl RuntimeHost {
             .or(delegated)
             .or(alias)
             .or(mapped);
-        let routed = if first_user_message.is_some() || known.is_none() {
+        let routed = if first_user_message.is_some() {
             self.bridge_task_from_route(context, first_user_message, known.as_deref())
                 .await?
         } else {
@@ -79,16 +79,14 @@ impl RuntimeHost {
         {
             selected = self.recover_manual_compact_task(context, message).await?;
         }
-        if selected.is_none() {
-            selected = if let Some(message) = first_user_message {
-                self.chatgpt_bridge_task_for_message(&context.agent_id, None, message)
-                    .await?
-            } else {
-                self.unique_recent_chatgpt_bridge_task(&context.agent_id)
-                    .await?
-            };
+        if selected.is_none()
+            && let Some(message) = first_user_message
+        {
+            selected = self
+                .chatgpt_bridge_task_for_message(&context.agent_id, None, message)
+                .await?;
         }
-        if selected.is_none() {
+        if selected.is_none() && first_user_message.is_some() {
             selected = self
                 .claim_unbound_chatgpt_bridge_task(
                     &context.agent_id,
@@ -109,6 +107,8 @@ impl RuntimeHost {
                     "conversation_identity_unbound",
                     "this ChatGPT tool call is not bound to an existing local conversation; call agent_user_message with the ChatUI routing turnId and reuse its taskId",
                 ));
+            } else if context.tool_name != "agent_user_message" {
+                return Err(user_message::user_message_sync_required_error());
             }
         }
         let task = selected.unwrap_or_else(|| {
@@ -146,15 +146,7 @@ impl RuntimeHost {
             }
         }
         self.validate_resolved_task(context, &task).await?;
-        let turn = context.turn_id.clone().unwrap_or_else(|| {
-            safe_id(
-                "turn",
-                &context.agent_id,
-                &format!("{task}\0{}", context.request_id),
-            )
-        });
         context.task_id = Some(task.clone());
-        context.turn_id = Some(turn);
 
         let task_id = TaskId::new(&task).map_err(|error| invalid("taskId", error))?;
         let current = self
@@ -181,7 +173,7 @@ impl RuntimeHost {
         let logical_session_scope = if generation > 1 {
             format!("{task}\0generation:{generation}")
         } else {
-            task
+            task.clone()
         };
         let logical_session = safe_id("mcp-session", &context.agent_id, &logical_session_scope);
         context.mcp_session_id = Some(logical_session.clone());
@@ -193,6 +185,26 @@ impl RuntimeHost {
         {
             return Err(conversation_approval_denied());
         }
+        let turn = if context.tool_name == "agent_user_message" {
+            context.turn_id.clone().unwrap_or_else(|| {
+                safe_id(
+                    "turn",
+                    &context.agent_id,
+                    &format!("{task}\0{}", context.request_id),
+                )
+            })
+        } else {
+            let Some(turn) = context
+                .turn_id
+                .as_deref()
+                .filter(|value| !value.trim().is_empty())
+            else {
+                return Err(user_message::user_message_sync_required_error());
+            };
+            self.ensure_user_message_synced(context).await?;
+            turn.to_owned()
+        };
+        context.turn_id = Some(turn);
         let now = now_ms();
         let allow_execute = if let Some(task) = current.as_ref() {
             task.allow_execute
@@ -388,6 +400,10 @@ mod tests;
 #[cfg(test)]
 #[path = "identity_regression_tests.rs"]
 mod regression_tests;
+
+#[cfg(test)]
+#[path = "identity_sync_guard_tests.rs"]
+mod sync_guard_tests;
 
 #[cfg(test)]
 #[path = "identity_routing_tests.rs"]

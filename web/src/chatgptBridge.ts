@@ -5,10 +5,18 @@ import { ChatGptBridgeTimeoutError } from './chatgpt/bridgeErrors';
 const REQUEST_TYPE = 'chatcmd-chatgpt-extension-request';
 const RESPONSE_TYPE = 'chatcmd-chatgpt-extension-response';
 
-export const REQUIRED_CHATGPT_EXTENSION_VERSION = '0.1.20';
+export const REQUIRED_CHATGPT_EXTENSION_VERSION = '0.1.21';
 
+
+export async function diagnosticsBrowserStatus() {
+  try {
+    const result = await bridge({ action: 'diagnostics-status', nonce: nonce() }, 1500);
+    return { connected: true, tabOpen: result.chatGptTabOpen };
+  } catch { return { connected: false, tabOpen: undefined }; }
+}
 
 type BridgeCommand =
+  | { action: 'diagnostics-status'; nonce: string }
   | { action: 'compact-resume'; nonce: string; jobId: string; taskId: string; localBaseUrl: string }
   | { action: 'ping'; nonce: string; conversationUrl?: string; approvalSoundEnabled: boolean; language: 'en' | 'vi' }
   | { action: 'prepare-tab'; nonce: string; newConversationUrl?: string }
@@ -18,14 +26,14 @@ type BridgeCommand =
   | { action: 'logs'; nonce: string }
   | { action: 'clear-logs'; nonce: string }
   | { action: 'send'; nonce: string; requestId: string; submittedContent: string; model: string; conversationUrl?: string; newConversationUrl?: string; attachments?: ChatGptFileAttachmentPayload[]; localBaseUrl: string }
-  | { action: 'subagent-send'; nonce: string; subagentId: string; childTaskId: string; submittedContent: string; attempt: number; model: string; conversationUrl?: string; newConversationUrl?: string; localBaseUrl: string }
+  | { action: 'subagent-send'; connectedApp: string; connectedAppId: string; nonce: string; subagentId: string; childTaskId: string; submittedContent: string; attempt: number; model: string; conversationUrl?: string; newConversationUrl?: string; localBaseUrl: string }
   | { action: 'subagent-close'; nonce: string; subagentId: string }
   | { action: 'stop'; nonce: string; requestId: string; localBaseUrl: string }
   | { action: 'reconcile'; nonce: string; requestId: string }
   | { action: 'recover-identity'; nonce: string; requestId: string; submittedContent: string; localBaseUrl: string };
 
 export type ChatGptExtensionLog = { at: string; level: 'info' | 'warn' | 'error' | string; source: string; message: string };
-type BridgeResponse = { nonce: string; ok: boolean; recovered?: boolean; reason?: string; error?: string; model?: string; logs?: ChatGptExtensionLog[]; extensionVersion?: string; chatGptTabOpen?: boolean; conversationTabOpen?: boolean; conversationReady?: boolean; tabId?: number; tabUrl?: string };
+type BridgeResponse = { connectedAppRoutingProtocol?: number; nonce: string; ok: boolean; recovered?: boolean; reason?: string; error?: string; model?: string; logs?: ChatGptExtensionLog[]; extensionVersion?: string; chatGptTabOpen?: boolean; conversationTabOpen?: boolean; conversationReady?: boolean; tabId?: number; tabUrl?: string };
 export type ChatGptExtensionStatus = { ready: boolean; extensionVersion?: string; chatGptTabOpen: boolean; conversationTabOpen: boolean; conversationReady: boolean; tabId?: number; tabUrl?: string };
 
 export async function chatGptExtensionStatus(conversationUrl?: string): Promise<ChatGptExtensionStatus> {
@@ -78,8 +86,16 @@ export async function dispatchChatGptRequest(input: { requestId: string; submitt
   await bridge({ action: 'send', nonce: nonce(), ...input, localBaseUrl: window.location.origin }, 5_000);
 }
 
-export async function dispatchSubagentFallback(input: { subagentId: string; childTaskId: string; submittedContent: string; attempt: number; model?: string; conversationUrl?: string; newConversationUrl?: string }) {
-  await bridge({ action: 'subagent-send', nonce: nonce(), ...input, model: input.model || 'Auto', localBaseUrl: window.location.origin }, 5_000);
+export async function dispatchSubagentFallback(input: { connectedAppId?: string; connectedApp?: string; subagentId: string; childTaskId: string; submittedContent: string; attempt: number; model?: string; conversationUrl?: string; newConversationUrl?: string }) {
+  const connectedApp = input.connectedApp?.trim();
+  const connectedAppId = input.connectedAppId;
+  if (!connectedApp || !connectedAppId || !/^[a-z0-9_.-]{1,160}$/i.test(connectedAppId)
+      || /^connector_openai_browser$/i.test(connectedAppId) || /^chrome$/i.test(connectedApp)) {
+    throw new Error('CHATCMD_APP_NOT_CONFIGURED');
+  }
+  const probe = await bridge({ action: 'diagnostics-status', nonce: nonce() }, 1_500);
+  if (probe.connectedAppRoutingProtocol !== 2) throw new Error('CHATCMD_APP_BRIDGE_OUTDATED');
+  await bridge({ action: 'subagent-send', nonce: nonce(), ...input, connectedApp, connectedAppId, model: input.model || 'Auto', localBaseUrl: window.location.origin }, 5_000);
 }
 
 export async function closeSubagentFallbackTab(subagentId: string) {

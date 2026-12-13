@@ -54,10 +54,7 @@ impl RuntimeHost {
                 retryable: Some(true),
                 details: Some(serde_json::json!({"tool": context.tool_name})),
             });
-            Err(RuntimeError::new(
-                "user_message_sync_required",
-                "call agent_user_message first with the exact current user message and the same turnId before using any other ChatCMD tool",
-            ))
+            Err(user_message_sync_required_error())
         }
     }
 
@@ -405,6 +402,13 @@ impl RuntimeHost {
         }
         Ok(())
     }
+}
+
+pub(super) fn user_message_sync_required_error() -> RuntimeError {
+    RuntimeError::new(
+        "user_message_sync_required",
+        "call agent_user_message first, then reuse its returned taskId and turnId before using any other ChatCMD tool; an MCP transport session does not identify a synchronized turn",
+    )
 }
 
 pub(super) fn compact_task_title(value: &str) -> String {

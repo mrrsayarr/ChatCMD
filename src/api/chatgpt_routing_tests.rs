@@ -214,10 +214,7 @@ fn canonical_folder(path: &std::path::Path) -> String {
         .into_owned()
 }
 
-async fn bridge_request_count(
-    state: &Arc<crate::websocket::AppState>,
-    task_id: &str,
-) -> i64 {
+async fn bridge_request_count(state: &Arc<crate::websocket::AppState>, task_id: &str) -> i64 {
     sqlx::query_scalar("SELECT COUNT(*) FROM chatgpt_bridge_requests WHERE task_id=?")
         .bind(task_id)
         .fetch_one(state.repository.pool())
@@ -264,7 +261,10 @@ async fn continue_structured_project_mismatch_with_existing_task_folder_conflict
             .as_deref(),
         Some(existing.as_str())
     );
-    assert_eq!(bridge_request_count(&state, "task-continue-existing").await, 0);
+    assert_eq!(
+        bridge_request_count(&state, "task-continue-existing").await,
+        0
+    );
 }
 
 #[tokio::test]
@@ -414,12 +414,13 @@ async fn continue_structured_project_rejects_invalid_candidate_without_scope_mut
 
         assert_eq!(stored_task_folder(&state, &task_id).await, None);
         assert_eq!(bridge_request_count(&state, &task_id).await, 0);
-        let active: Option<String> =
-            sqlx::query_scalar("SELECT active_request_id FROM chatgpt_conversations WHERE task_id=?")
-                .bind(&task_id)
-                .fetch_one(state.repository.pool())
-                .await
-                .unwrap();
+        let active: Option<String> = sqlx::query_scalar(
+            "SELECT active_request_id FROM chatgpt_conversations WHERE task_id=?",
+        )
+        .bind(&task_id)
+        .fetch_one(state.repository.pool())
+        .await
+        .unwrap();
         assert_eq!(active, None);
     }
 }

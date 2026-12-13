@@ -154,3 +154,39 @@ ChatCMD rejects a database with a schema newer than the current binary rather th
 Review logs before sharing them. Remove endpoint tokens, private paths, conversations, user data, and proprietary source content.
 
 If the problem remains, follow [SUPPORT.md](../SUPPORT.md) and use the appropriate issue template.
+
+## Diagnostics Center
+
+Open Diagnostics, choose UTC dates around the incident and refresh. Compare the observed code, component, operation, outcome and timestamp with the child timeline. Suggested explanations are hypotheses. The UI runs no corrective commands.
+
+```mermaid
+flowchart TD
+  A[Refresh and check storage] --> B{Run exists?}
+  B -->|No| C[Check reservation and authorization events]
+  B -->|Yes| D{Worker claim recorded?}
+  D -->|No| E[Inspect dispatch, bridge and pending queue]
+  D -->|Yes| F[Check synchronization and tool results]
+  F --> G[Compare finalizer, stored report and terminal state]
+  G --> H[Check parent wait and previous effects before retry]
+```
+
+| Observation | Next check | Retry boundary |
+| --- | --- | --- |
+| SQLITE_BUSY_SNAPSHOT | Inspect transaction contention and whether another writer committed. | Locate the original reservation first. |
+| reservation_failed | Check constraints, database health and parent turn. A generic failure does not establish code 517. | Reuse the original identity only after reconciliation. |
+| awaiting_mcp_sync | Compare the early browser callback with agent_user_message for the same child. | Allow the bounded attempt to finish. Avoid duplicate dispatch. |
+| finalizer_timeout | Inspect last activity, report and late completion. A historical incident can survive recovery. | Avoid repeating completed work. |
+| unauthorized | Check enabled agent and authenticated client session. Keep access links private. | Reconnect before trying again. |
+| tool_not_found | Compare registered tool names, Code Mode and current tools/list. | Refresh discovery and inspect previous effects. |
+| path_outside_workspace or policy_denied | Compare canonical path, approved project and inherited scope. | Keep permission boundaries intact. |
+| extension_disconnected or browser fallback timeout | Inspect browser profile and existing tab. A timeout alone does not prove disconnection. | Check the previous attempt first. |
+| subagent_lease_expired | Compare worker, heartbeat, process restart and deadline. | Inspect partial results before restarting. |
+| schema_validation_failed | Compare required fields and variants against the advertised input schema. | Correct the request first. |
+
+The explainer in `web/src/pages/DiagnosticEvidence.tsx` recognizes selected aliases and legacy message fragments. Unknown codes retain generic advice. A rejection before telemetry starts may have no event.
+
+### Health and evidence
+
+Healthy HTTP indicates a responding GUI route. SQLite version, schema match, enabled catalog count, pending queue and diagnostic storage use read queries. A configured queue with outstanding work cannot establish worker liveness. Finalizer incidents count watchdog timeouts and failed or timed-out agent_turn_complete events in the interval. They may include more than one observation for a turn. Failed children use completion time. Running tasks and pending children are current counts.
+
+Unknown MCP means the check did not perform an authenticated handshake. An optional extension may be unavailable. A matching tab leaves authorization unknown. If the connection becomes stale, refresh after reconnection and check the dropped count. Export only the relevant event or current page. Review stable IDs before sharing externally.

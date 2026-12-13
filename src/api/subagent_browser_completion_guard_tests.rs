@@ -97,6 +97,7 @@ async fn subagent_browser_final_does_not_overwrite_terminal_or_ambiguous_turn() 
         "stopped",
         "failed",
         "deadline",
+        "expired-lease",
         "later-turn",
         "sampling",
     ] {
@@ -104,6 +105,13 @@ async fn subagent_browser_final_does_not_overwrite_terminal_or_ambiguous_turn() 
         complete(&state).await;
         age_candidate(&state).await;
         match fault {
+            "expired-lease" => {
+                sqlx::query("UPDATE subagent_runs SET lease_expires_at_ms=0 WHERE id=?")
+                    .bind(SUBAGENT_ID)
+                    .execute(state.repository.pool())
+                    .await
+                    .unwrap();
+            }
             "deadline" => {
                 sqlx::query("UPDATE subagent_runs SET max_runtime_ms=1 WHERE id=?")
                     .bind(SUBAGENT_ID)

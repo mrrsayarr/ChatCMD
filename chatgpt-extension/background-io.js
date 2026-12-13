@@ -26,10 +26,18 @@ async function sendToChatGpt(tabId, payload, options = {}) {
   if (payload?.type === 'chatcmd-chatgpt-run') {
     try {
       const health = await chrome.tabs.sendMessage(tabId, { type: 'chatcmd-content-alive', kind: 'chatgpt' });
+      if (payload.requireConnectedApp === true && health?.connectedAppRoutingProtocol !== 2) {
+        throw new Error('CHATCMD_APP_BRIDGE_OUTDATED');
+      }
       if (health?.ok && (health.captureProtocol !== 2 || health.renderProtocol !== 1 || !health.captureReady)) {
         throw new Error('Tab ChatGPT đang dùng content script cũ hoặc thiếu bộ capture. Hãy reload extension 0.1.6 và tải lại tab ChatGPT.');
       }
-    } catch (error) { if (!isMissingReceiverError(error)) throw error; }
+    } catch (error) {
+      if (payload.requireConnectedApp === true && isMissingReceiverError(error)) {
+        throw new Error('CHATCMD_APP_BRIDGE_OUTDATED');
+      }
+      if (!isMissingReceiverError(error)) throw error;
+    }
   }
   let lastError;
   let reinjected = false;
@@ -48,6 +56,7 @@ async function sendToChatGpt(tabId, payload, options = {}) {
       throw lastError;
     } catch (error) {
       lastError = error;
+      if (payload.requireConnectedApp && isMissingReceiverError(error)) throw new Error('CHATCMD_APP_BRIDGE_OUTDATED');
       if (!isMissingReceiverError(error)) {
         await logExtension('error', 'background', `Tab ${tabId} trả lỗi thực tế: ${errorMessage(error)}`);
         throw error;
@@ -217,8 +226,13 @@ async function handleProgress(message, tabId) {
     if (message.stage === 'started') {
       await postJson(context.localBaseUrl, `/api/local/subagents/${encodeURIComponent(context.subagentId)}/fallback/started`, {
         attempt: context.attempt,
+        tabId: context.tabId,
         conversationId: identity.conversationId,
         conversationUrl: identity.conversationUrl,
+        connectedApp: context.connectedApp || undefined,
+        selectedConnectedApp: message.selectedConnectedApp || undefined,
+        selectedAppId: context.connectedAppId === message.selectedAppId ? message.selectedAppId : undefined,
+        submitted: message.submitted === true,
       });
       return { stage: 'started' };
     }

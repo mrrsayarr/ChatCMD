@@ -16,13 +16,20 @@ use super::{Problem, db_problem, not_found, now_ms};
 const MAX_EXTENSION_FALLBACK_ATTEMPTS: i64 = 3;
 #[path = "subagent_browser_completion.rs"]
 mod browser_completion;
+#[path = "subagent_fallback_events.rs"]
+mod fallback_events;
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct SubagentFallbackStarted {
+    tab_id: Option<u32>,
     attempt: i64,
     conversation_id: Option<String>,
     conversation_url: Option<String>,
+    connected_app: Option<String>,
+    selected_connected_app: Option<String>,
+    selected_app_id: Option<String>,
+    submitted: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -44,7 +51,7 @@ pub(super) async fn pending_subagent_fallbacks(
         return Ok(Json(Vec::new()));
     }
     let rows = sqlx::query(
-        "SELECT r.id,r.parent_task_id,r.parent_turn_id,r.child_task_id,r.name,r.request,r.fallback_attempts,r.fallback_conversation_id,r.fallback_conversation_url,a.name AS agent_name,p.project_folder AS parent_project_folder FROM subagent_runs r LEFT JOIN tasks t ON t.id=r.child_task_id LEFT JOIN mcp_agents a ON a.id=t.agent_id LEFT JOIN tasks p ON p.id=r.parent_task_id WHERE r.status='pending' AND r.fallback_state IN ('requested','started') AND r.fallback_attempts BETWEEN 1 AND ? ORDER BY r.updated_at_ms,r.id",
+        "SELECT r.id,r.parent_task_id,r.parent_turn_id,r.child_task_id,r.name,r.request,r.fallback_state,r.last_heartbeat_at_ms,r.fallback_attempts,r.fallback_conversation_id,r.fallback_conversation_url,a.name AS agent_name,p.project_folder AS parent_project_folder FROM subagent_runs r LEFT JOIN tasks t ON t.id=r.child_task_id LEFT JOIN mcp_agents a ON a.id=t.agent_id LEFT JOIN tasks p ON p.id=r.parent_task_id WHERE r.status='pending' AND r.fallback_state IN ('requested','started') AND r.fallback_attempts BETWEEN 1 AND ? ORDER BY r.updated_at_ms,r.id",
     )
     .bind(MAX_EXTENSION_FALLBACK_ATTEMPTS)
     .fetch_all(state.repository.pool())
@@ -52,7 +59,9 @@ pub(super) async fn pending_subagent_fallbacks(
     .map_err(db_problem)?;
     Ok(Json(
         rows.iter()
-            .map(|row| fallback_request_value(row, row.get::<i64, _>("fallback_attempts")))
+            .map(|row| {
+                fallback_events::fallback_request_value(row, row.get::<i64, _>("fallback_attempts"))
+            })
             .collect(),
     ))
 }
@@ -66,9 +75,29 @@ pub(super) async fn subagent_fallback_started(
     let subagent_id = subagent_id.trim();
     let row = fallback_row(&state, subagent_id).await?;
     if row.get::<String, _>("status") == "running" {
-        return browser_completion::record_claimed_identity(&state, subagent_id, &input)
-            .await
-            .map(Json);
+        let response =
+            browser_completion::record_claimed_identity(&state, subagent_id, &input).await?;
+        if response["accepted"] == true {
+            super::diagnostics_timeline::record_tab(
+                &state,
+                subagent_id,
+                row.get("child_task_id"),
+                input.attempt,
+                input.tab_id,
+            );
+            super::diagnostics_timeline::record_picker_confirmation(
+                &state,
+                subagent_id,
+                row.get::<Option<String>, _>("child_task_id").as_deref(),
+                row.get::<Option<String>, _>("agent_name").as_deref(),
+                input.attempt,
+                input.connected_app.as_deref(),
+                input.selected_connected_app.as_deref(),
+                input.selected_app_id.as_deref(),
+                input.submitted,
+            );
+        }
+        return Ok(Json(response));
     }
     if let Some(response) = reject_if_not_current(&row, input.attempt) {
         return Ok(Json(response));
@@ -77,22 +106,29 @@ pub(super) async fn subagent_fallback_started(
     let conversation_id = clean_optional(input.conversation_id.as_deref());
     let conversation_url = clean_optional(input.conversation_url.as_deref());
     let now = now_ms();
+    let mut tx = state
+        .repository
+        .pool()
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(db_problem)?;
     let updated = sqlx::query("UPDATE subagent_runs SET fallback_state='started',fallback_error=NULL,fallback_conversation_id=COALESCE(?,fallback_conversation_id),fallback_conversation_url=COALESCE(?,fallback_conversation_url),updated_at_ms=? WHERE id=? AND status='pending' AND fallback_state IN ('requested','started') AND fallback_attempts=?")
         .bind(conversation_id)
         .bind(conversation_url)
         .bind(now)
         .bind(subagent_id)
         .bind(input.attempt)
-        .execute(state.repository.pool())
+        .execute(&mut *tx)
         .await
         .map_err(db_problem)?;
     if updated.rows_affected() != 1 {
+        tx.rollback().await.map_err(db_problem)?;
         return Ok(Json(state_changed_response(&state, subagent_id).await?));
     }
 
     let child_task_id = row.get::<Option<String>, _>("child_task_id");
     persist_conversation_identity(
-        &state,
+        &mut tx,
         child_task_id.as_deref(),
         conversation_id,
         conversation_url,
@@ -100,6 +136,25 @@ pub(super) async fn subagent_fallback_started(
     )
     .await?;
 
+    tx.commit().await.map_err(db_problem)?;
+    super::diagnostics_timeline::record_tab(
+        &state,
+        subagent_id,
+        child_task_id.clone(),
+        input.attempt,
+        input.tab_id,
+    );
+    super::diagnostics_timeline::record_picker_confirmation(
+        &state,
+        subagent_id,
+        child_task_id.as_deref(),
+        row.get::<Option<String>, _>("agent_name").as_deref(),
+        input.attempt,
+        input.connected_app.as_deref(),
+        input.selected_connected_app.as_deref(),
+        input.selected_app_id.as_deref(),
+        input.submitted,
+    );
     let mut event = AppEvent::new(
         "subagent.fallback_started",
         json!({
@@ -155,6 +210,26 @@ pub(super) async fn subagent_fallback_result(
     let conversation_id = clean_optional(input.conversation_id.as_deref());
     let conversation_url = clean_optional(input.conversation_url.as_deref());
 
+    // The observer repeats a settled candidate until acknowledged. Keep this
+    // attempt alive while agent_user_message races the first browser callback.
+    if input.status == "completed"
+        && has_assistant_content
+        && input.completion_evidence.is_some()
+        && browser_completion::awaiting_sync(
+            &state,
+            subagent_id,
+            &child_task_id,
+            input.attempt,
+            now,
+        )
+        .await?
+    {
+        return Ok(Json(
+            json!({"accepted":false,"completed":false,"retryScheduled":false,
+            "attempt":input.attempt,"status":"pending","reason":"awaiting_mcp_sync"}),
+        ));
+    }
+
     let error = input
         .error_message
         .as_deref()
@@ -167,10 +242,20 @@ pub(super) async fn subagent_fallback_result(
         } else {
             "ChatGPT extension fallback did not claim MCP."
         });
+    let picker_failure = (input.status == "failed")
+        .then(|| input.error_message.as_deref().and_then(picker_failure_code))
+        .flatten();
+    let error = picker_failure.unwrap_or(error);
     let current_attempt = row.get::<i64, _>("fallback_attempts");
-    if current_attempt < MAX_EXTENSION_FALLBACK_ATTEMPTS {
+    if current_attempt < MAX_EXTENSION_FALLBACK_ATTEMPTS && picker_failure.is_none() {
         let next_attempt = current_attempt + 1;
-        let updated = sqlx::query("UPDATE subagent_runs SET fallback_state='requested',fallback_attempts=?,fallback_error=?,fallback_conversation_id=COALESCE(?,fallback_conversation_id),fallback_conversation_url=COALESCE(?,fallback_conversation_url),updated_at_ms=? WHERE id=? AND status='pending' AND fallback_state IN ('requested','started') AND fallback_attempts=?")
+        let mut tx = state
+            .repository
+            .pool()
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(db_problem)?;
+        let updated = sqlx::query("UPDATE subagent_runs SET fallback_state='requested',last_heartbeat_at_ms=NULL,fallback_attempts=?,fallback_error=?,fallback_conversation_id=COALESCE(?,fallback_conversation_id),fallback_conversation_url=COALESCE(?,fallback_conversation_url),updated_at_ms=? WHERE id=? AND status='pending' AND fallback_state IN ('requested','started') AND fallback_attempts=?")
             .bind(next_attempt)
             .bind(error)
             .bind(conversation_id)
@@ -178,22 +263,24 @@ pub(super) async fn subagent_fallback_result(
             .bind(now)
             .bind(subagent_id)
             .bind(input.attempt)
-            .execute(state.repository.pool())
+            .execute(&mut *tx)
             .await
             .map_err(db_problem)?;
         if updated.rows_affected() != 1 {
+            tx.rollback().await.map_err(db_problem)?;
             return Ok(Json(state_changed_response(&state, subagent_id).await?));
         }
         persist_conversation_identity(
-            &state,
+            &mut tx,
             Some(&child_task_id),
             conversation_id,
             conversation_url,
             now,
         )
         .await?;
+        tx.commit().await.map_err(db_problem)?;
         let retry_row = fallback_row(&state, subagent_id).await?;
-        publish_fallback_requested(&state, &retry_row, next_attempt);
+        fallback_events::publish_requested(&state, &retry_row, next_attempt);
         return Ok(Json(json!({
             "accepted": true,
             "completed": false,
@@ -203,6 +290,12 @@ pub(super) async fn subagent_fallback_result(
         })));
     }
 
+    let mut tx = state
+        .repository
+        .pool()
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(db_problem)?;
     let updated = sqlx::query("UPDATE subagent_runs SET status='failed',fallback_state='exhausted',fallback_error=?,fallback_conversation_id=COALESCE(?,fallback_conversation_id),fallback_conversation_url=COALESCE(?,fallback_conversation_url),updated_at_ms=?,completed_at_ms=? WHERE id=? AND status='pending' AND fallback_state IN ('requested','started') AND fallback_attempts=?")
         .bind(error)
         .bind(conversation_id)
@@ -211,14 +304,15 @@ pub(super) async fn subagent_fallback_result(
         .bind(now)
         .bind(subagent_id)
         .bind(input.attempt)
-        .execute(state.repository.pool())
+        .execute(&mut *tx)
         .await
         .map_err(db_problem)?;
     if updated.rows_affected() != 1 {
+        tx.rollback().await.map_err(db_problem)?;
         return Ok(Json(state_changed_response(&state, subagent_id).await?));
     }
     persist_conversation_identity(
-        &state,
+        &mut tx,
         Some(&child_task_id),
         conversation_id,
         conversation_url,
@@ -228,20 +322,47 @@ pub(super) async fn subagent_fallback_result(
     sqlx::query("UPDATE tasks SET status='failed',active_session_id=NULL,updated_at_ms=? WHERE id=? AND status NOT IN ('stopped','completed','failed')")
         .bind(now)
         .bind(&child_task_id)
-        .execute(state.repository.pool())
+        .execute(&mut *tx)
         .await
         .map_err(db_problem)?;
-    publish_subagent_fallback_terminal(&state, &row, &child_task_id, "failed", Some(error));
-    Ok(Json(json!({
+    tx.commit().await.map_err(db_problem)?;
+    if let Some(code) = picker_failure {
+        super::diagnostics_timeline::record_picker_failure(
+            &state,
+            subagent_id,
+            &child_task_id,
+            input.attempt,
+            code,
+        );
+    }
+    fallback_events::publish_terminal(&state, &row, &child_task_id, "failed", Some(error));
+    let mut result = json!({
         "accepted": true,
         "completed": false,
         "retryScheduled": false,
         "exhausted": true
-    })))
+    });
+    if let Some(code) = picker_failure {
+        result["reason"] = json!("picker_failure");
+        result["errorCode"] = json!(code);
+    }
+    Ok(Json(result))
+}
+
+fn picker_failure_code(message: &str) -> Option<&'static str> {
+    match message {
+        "CHATCMD_APP_NOT_FOUND" => Some("CHATCMD_APP_NOT_FOUND"),
+        "CHATCMD_APP_AMBIGUOUS" => Some("CHATCMD_APP_AMBIGUOUS"),
+        "CHATCMD_APP_PICKER_UNAVAILABLE" => Some("CHATCMD_APP_PICKER_UNAVAILABLE"),
+        "CHATCMD_APP_UNCONFIRMED" => Some("CHATCMD_APP_UNCONFIRMED"),
+        "CHATCMD_APP_NOT_CONFIGURED" => Some("CHATCMD_APP_NOT_CONFIGURED"),
+        "CHATCMD_APP_BRIDGE_OUTDATED" => Some("CHATCMD_APP_BRIDGE_OUTDATED"),
+        _ => None,
+    }
 }
 
 async fn persist_conversation_identity(
-    state: &Arc<AppState>,
+    transaction: &mut sqlx::SqliteConnection,
     child_task_id: Option<&str>,
     conversation_id: Option<&str>,
     conversation_url: Option<&str>,
@@ -252,14 +373,8 @@ async fn persist_conversation_identity(
     else {
         return Ok(());
     };
-    let mut transaction = state
-        .repository
-        .pool()
-        .begin_with("BEGIN IMMEDIATE")
-        .await
-        .map_err(db_problem)?;
     super::chatgpt_support::guard_conversation_binding(
-        &mut transaction,
+        transaction,
         child_task_id,
         Some(conversation_id),
     )
@@ -273,7 +388,6 @@ async fn persist_conversation_identity(
         .execute(&mut *transaction)
         .await
         .map_err(db_problem)?;
-    transaction.commit().await.map_err(db_problem)?;
     Ok(())
 }
 
@@ -281,7 +395,7 @@ async fn fallback_row(
     state: &Arc<AppState>,
     subagent_id: &str,
 ) -> Result<sqlx::sqlite::SqliteRow, Problem> {
-    sqlx::query("SELECT r.id,r.parent_task_id,r.parent_turn_id,r.child_task_id,r.name,r.request,r.status,r.fallback_state,r.fallback_attempts,r.fallback_conversation_id,r.fallback_conversation_url,a.name AS agent_name,p.project_folder AS parent_project_folder FROM subagent_runs r LEFT JOIN tasks t ON t.id=r.child_task_id LEFT JOIN mcp_agents a ON a.id=t.agent_id LEFT JOIN tasks p ON p.id=r.parent_task_id WHERE r.id=? LIMIT 1")
+    sqlx::query("SELECT r.id,r.parent_task_id,r.parent_turn_id,r.child_task_id,r.name,r.request,r.status,r.last_heartbeat_at_ms,r.fallback_state,r.fallback_attempts,r.fallback_conversation_id,r.fallback_conversation_url,a.name AS agent_name,p.project_folder AS parent_project_folder FROM subagent_runs r LEFT JOIN tasks t ON t.id=r.child_task_id LEFT JOIN mcp_agents a ON a.id=t.agent_id LEFT JOIN tasks p ON p.id=r.parent_task_id WHERE r.id=? LIMIT 1")
         .bind(subagent_id)
         .fetch_optional(state.repository.pool())
         .await
@@ -335,69 +449,6 @@ async fn state_changed_response(
         "fallbackState": row.get::<String, _>("fallback_state"),
         "attempt": row.get::<i64, _>("fallback_attempts")
     }))
-}
-
-fn fallback_request_value(row: &sqlx::sqlite::SqliteRow, attempt: i64) -> Value {
-    let subagent_id = row.get::<String, _>("id");
-    let request = row.get::<String, _>("request");
-    let submitted_content = fallback_submitted_content(
-        row.get::<Option<String>, _>("agent_name").as_deref(),
-        &request,
-        &subagent_id,
-        row.get::<Option<String>, _>("child_task_id")
-            .as_deref()
-            .unwrap_or(""),
-    );
-    json!({
-        "subagentId": subagent_id,
-        "parentTaskId": row.get::<String, _>("parent_task_id"),
-        "parentTurnId": row.get::<String, _>("parent_turn_id"),
-        "childTaskId": row.get::<Option<String>, _>("child_task_id"),
-        "name": row.get::<String, _>("name"),
-        "projectFolder": row.get::<Option<String>, _>("parent_project_folder"),
-        "submittedContent": submitted_content,
-        "attempt": attempt,
-        "maxAttempts": MAX_EXTENSION_FALLBACK_ATTEMPTS,
-        "conversationId": row.get::<Option<String>, _>("fallback_conversation_id"),
-        "conversationUrl": row.get::<Option<String>, _>("fallback_conversation_url")
-    })
-}
-
-use crate::runtime_host::subagent_fallback::browser_subagent_prompt as fallback_submitted_content;
-
-fn publish_fallback_requested(state: &Arc<AppState>, row: &sqlx::sqlite::SqliteRow, attempt: i64) {
-    let value = fallback_request_value(row, attempt);
-    let mut event = AppEvent::new("subagent.fallback_requested", value);
-    event.id = format!(
-        "subagent-fallback-retry-{}-{attempt}",
-        row.get::<String, _>("id")
-    );
-    event.task_id = Some(row.get::<String, _>("parent_task_id"));
-    event.turn_id = Some(row.get::<String, _>("parent_turn_id"));
-    state.publish(event);
-}
-
-fn publish_subagent_fallback_terminal(
-    state: &Arc<AppState>,
-    row: &sqlx::sqlite::SqliteRow,
-    child_task_id: &str,
-    status: &str,
-    error: Option<&str>,
-) {
-    let mut event = AppEvent::new(
-        "subagent.status",
-        json!({
-            "subagentId": row.get::<String, _>("id"),
-            "childTaskId": child_task_id,
-            "name": row.get::<String, _>("name"),
-            "status": status,
-            "error": error
-        }),
-    );
-    event.task_id = Some(row.get::<String, _>("parent_task_id"));
-    event.session_id = Some(child_task_id.to_owned());
-    event.turn_id = Some(row.get::<String, _>("parent_turn_id"));
-    state.publish(event);
 }
 
 fn clean_optional(value: Option<&str>) -> Option<&str> {

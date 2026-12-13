@@ -222,20 +222,25 @@ async fn identical_prompts_are_disambiguated_by_request_id() {
 }
 
 #[tokio::test]
-async fn provisional_tool_match_does_not_persist_a_durable_scope_alias() {
+async fn unsynchronized_tool_call_does_not_claim_a_bridge_task_or_scope_alias() {
     let (host, agent, _dir) = test_host().await;
     let (submitted, _) = fixture();
     seed(&host, &agent, &submitted).await;
     let mut context = turn_context("early-tool", &agent, "workspace_roots", "early-turn", SCOPE);
-    host.ensure_call_identity(&mut context, None).await.unwrap();
-    assert_eq!(context.task_id.as_deref(), Some(TASK));
+    let error = host
+        .ensure_call_identity(&mut context, None)
+        .await
+        .expect_err("an unsynchronized bridge task cannot authorize a tool call");
+    assert_eq!(error.code, "conversation_identity_unbound");
+    assert_eq!(context.task_id, None);
+    assert_eq!(count(&host).await, 1);
     let aliases: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM chatgpt_mcp_scope_bindings")
         .fetch_one(host.repository.pool())
         .await
         .unwrap();
     assert_eq!(
         aliases, 0,
-        "heuristic tool-only routing must not pin future user turns"
+        "a rejected tool call must not pin future user turns"
     );
 }
 

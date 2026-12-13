@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef } from 'react';
 import { api, type SubagentFallbackRequest } from '../api';
-import { closeSubagentFallbackTab, dispatchSubagentFallback } from '../chatgptBridge';
+import { chatGptExtensionAvailable, closeSubagentFallbackTab, dispatchSubagentFallback } from '../chatgptBridge';
 import { useRealtime } from '../realtime';
 import type { TimelineEvent } from '../types';
 import { canonicalProjectPath } from './workspaceProjects';
@@ -25,6 +25,8 @@ export function GlobalSubagentFallbackBridge() {
       await dispatchSubagentFallback({
         subagentId: fallback.subagentId,
         childTaskId: fallback.childTaskId,
+        connectedApp: fallback.agentName?.trim(),
+        connectedAppId: fallback.connectedAppId ?? undefined,
         submittedContent: fallback.submittedContent,
         attempt: fallback.attempt,
         conversationUrl: fallback.conversationUrl ?? undefined,
@@ -53,10 +55,12 @@ export function GlobalSubagentFallbackBridge() {
     }
   }, []);
 
-  const recoverPending = useCallback(async () => {
+  const recoverPending = useCallback(async (freshOnly = false) => {
     try {
       const pending = await api.pendingSubagentFallbacks();
-      const resumable = pending.filter((fallback) => Boolean(fallback.conversationUrl?.trim()));
+      const resumable = pending.filter((fallback) => fallback.unclaimedDispatch === true
+        || (!freshOnly && Boolean(fallback.conversationUrl?.trim())));
+      if (!resumable.length || !await chatGptExtensionAvailable()) return;
       await Promise.all(resumable.map(dispatchFallback));
     } catch {
       // A later realtime reconnect will try recovery again.
@@ -79,7 +83,16 @@ export function GlobalSubagentFallbackBridge() {
   }, [dispatchFallback]));
 
   useEffect(() => {
-    if (realtimeState === 'online') void recoverPending();
+    if (realtimeState !== 'online') return;
+    void recoverPending();
+    // An extension can reconnect without changing the WebSocket state.
+    const onFocus = () => void recoverPending(true);
+    window.addEventListener('focus', onFocus);
+    const timer = window.setInterval(onFocus, 15_000);
+    return () => {
+      window.removeEventListener('focus', onFocus);
+      window.clearInterval(timer);
+    };
   }, [realtimeState, recoverPending]);
 
   return null;
@@ -94,6 +107,8 @@ function fallbackFromPayload(payload: Record<string, unknown>): SubagentFallback
   return {
     subagentId,
     childTaskId,
+    agentName: stringValue(payload.agentName),
+    connectedAppId: stringValue(payload.connectedAppId),
     submittedContent,
     attempt,
     maxAttempts: positiveInteger(payload.maxAttempts) ?? 3,

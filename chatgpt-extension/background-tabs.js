@@ -191,3 +191,10 @@ async function hasReturnSource(chatGptTabId) {
   if (!sourceTabId) return false;
   return Boolean(await safeTab(sourceTabId));
 }
+
+function reportDiagnosticTabStatus(sendResponse) {
+  // No tab creation, approval configuration, URL disclosure or storage writes.
+  void chrome.tabs.query({ url: 'https://chatgpt.com/*' })
+    .then((tabs) => sendResponse({ ok: true, chatGptTabOpen: tabs.length > 0, connectedAppRoutingProtocol: 2 }))
+    .catch(() => sendResponse({ ok: true, connectedAppRoutingProtocol: 2 }));
+}

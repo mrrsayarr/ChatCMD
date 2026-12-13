@@ -20,8 +20,7 @@ impl RuntimeHost {
         approval_grant: Option<&SubagentApprovalGrantInput>,
         requested_model: Option<&str>,
     ) -> RuntimeResult<Value> {
-        let requested_model =
-            chatcmd_storage::subagent_dispatch::normalize_model(requested_model);
+        let requested_model = chatcmd_storage::subagent_dispatch::normalize_model(requested_model);
         let parent_task_id = required_context_value(context.task_id.as_deref(), "taskId")?;
         let parent_turn_id = required_context_value(context.turn_id.as_deref(), "turnId")?;
         let name = validate_text("name", name, MAX_SUBAGENT_NAME_CHARS)?;
@@ -112,13 +111,41 @@ impl RuntimeHost {
             drop(guard);
             self.wait_before_retrying_subagent_slot().await;
         };
+        let reservation_error = |error: sqlx::Error, message: &'static str| {
+            let snapshot =
+                error.as_database_error().and_then(|e| e.code()).as_deref() == Some("517");
+            self.record_diagnostic(crate::operational_telemetry::DiagnosticEvent {
+                event_key: &format!("reservation:{}:{}", deterministic_id, context.request_id),
+                category: "SUBAGENT_STARTUP",
+                severity: "error",
+                component: "storage",
+                operation: "subagent_reservation",
+                error_code: Some(if snapshot {
+                    "SQLITE_BUSY_SNAPSHOT"
+                } else {
+                    "reservation_failed"
+                }),
+                outcome: "failed",
+                message,
+                task_id: Some(parent_task_id),
+                turn_id: Some(parent_turn_id),
+                request_id: Some(&context.request_id),
+                agent_id: Some(&context.agent_id),
+                execution_route: None,
+                retryable: None,
+                details: Some(
+                    json!({"subagentId":deterministic_id,"childTaskId":deterministic_task_id}),
+                ),
+            });
+            RuntimeError::new("storage_error", message)
+        };
         let now = now_ms();
         let mut transaction = self
             .repository
             .pool()
-            .begin()
+            .begin_with("BEGIN IMMEDIATE")
             .await
-            .map_err(|_| RuntimeError::new("storage_error", "sub-agent transaction failed"))?;
+            .map_err(|e| reservation_error(e, "sub-agent transaction failed"))?;
 
         if let Some(row) = sqlx::query(
             "SELECT id,child_task_id,status FROM subagent_runs WHERE parent_task_id=? AND parent_turn_id=? AND name=? AND request=? AND requested_approval_grant_json IS ? ORDER BY created_at_ms,id LIMIT 1",
@@ -159,7 +186,7 @@ impl RuntimeHost {
             .bind(parent_task_id)
             .execute(&mut *transaction)
             .await
-            .map_err(|_| RuntimeError::new("storage_error", "sub-agent task reservation failed"))?;
+            .map_err(|e| reservation_error(e, "sub-agent task reservation failed"))?;
         let inserted = sqlx::query("INSERT INTO subagent_runs(id,parent_task_id,parent_turn_id,child_task_id,name,request,requested_approval_grant_json,status,created_at_ms,updated_at_ms,max_runtime_ms) VALUES(?,?,?,?,?,?,?,'pending',?,?,?) ON CONFLICT(id) DO NOTHING")
             .bind(&deterministic_id)
             .bind(parent_task_id)
@@ -173,7 +200,7 @@ impl RuntimeHost {
             .bind(subagent_max_runtime_ms())
             .execute(&mut *transaction)
             .await
-            .map_err(|_| RuntimeError::new("storage_error", "sub-agent registration failed"))?
+            .map_err(|e| reservation_error(e, "sub-agent registration failed"))?
             .rows_affected();
         let status = if inserted == 0 {
             sqlx::query_scalar::<_, String>("SELECT status FROM subagent_runs WHERE id=?")

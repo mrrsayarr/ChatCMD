@@ -1,5 +1,36 @@
 use super::*;
 
+#[tokio::test]
+async fn early_browser_evidence_keeps_attempt_until_mcp_claim() {
+    let (state, _dir) = fixture().await;
+    for _ in 0..2 {
+        let reply = complete(&state).await;
+        assert_eq!(reply["reason"], "awaiting_mcp_sync");
+        assert_eq!(reply["attempt"], 1);
+        assert_eq!(reply["retryScheduled"], false);
+    }
+    assert_eq!(heartbeat_call(state.clone(), 1).await["active"], true);
+    sqlx::query("UPDATE subagent_runs SET status='running',fallback_state='claimed',worker_id='worker',attempt=1,started_at_ms=?,lease_expires_at_ms=? WHERE id=?")
+        .bind(now_ms()).bind(now_ms()+180000).bind(SUBAGENT_ID)
+        .execute(state.repository.pool()).await.unwrap();
+    assert_eq!(
+        complete(&state).await["reason"],
+        "conversation_identity_mismatch"
+    );
+}
+
+#[tokio::test]
+async fn missing_sync_grace_expires_once_without_false_success() {
+    let (state, _dir) = fixture().await;
+    assert_eq!(complete(&state).await["reason"], "awaiting_mcp_sync");
+    sqlx::query("UPDATE timeline_events SET created_at_ms=0 WHERE task_id=? AND event_id LIKE 'subagent-sync:%'")
+        .bind(CHILD_TASK_ID).execute(state.repository.pool()).await.unwrap();
+    let retried = complete(&state).await;
+    assert_eq!(retried["retryScheduled"], true);
+    assert_eq!(retried["attempt"], 2);
+    assert_eq!(complete(&state).await["reason"], "stale_attempt");
+}
+
 #[path = "subagent_browser_completion_guard_tests.rs"]
 mod guards;
 
@@ -9,9 +40,14 @@ async fn claimed_fixture() -> (Arc<AppState>, TempDir) {
         State(state.clone()),
         Path(SUBAGENT_ID.into()),
         Json(SubagentFallbackStarted {
+            tab_id: None,
             attempt: 1,
             conversation_id: Some("child-chat".into()),
             conversation_url: Some("https://chatgpt.com/c/child-chat".into()),
+            connected_app: None,
+            selected_app_id: None,
+            selected_connected_app: None,
+            submitted: None,
         }),
     )
     .await
@@ -61,9 +97,14 @@ async fn subagent_browser_started_after_mcp_claim_only_binds_identity() {
         .await
         .unwrap();
     let input = || SubagentFallbackStarted {
+        tab_id: None,
         attempt: 1,
         conversation_id: Some("child-chat".into()),
         conversation_url: Some("https://chatgpt.com/c/child-chat".into()),
+        connected_app: None,
+        selected_app_id: None,
+        selected_connected_app: None,
+        submitted: None,
     };
     let result = subagent_fallback_started(
         State(state.clone()),

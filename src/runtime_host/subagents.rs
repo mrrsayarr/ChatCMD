@@ -36,9 +36,11 @@ fn subagent_row_value(row: &sqlx::sqlite::SqliteRow) -> Value {
     let task_status = row.get::<Option<String>, _>("task_status");
     let status = effective_status(&registered, task_status.as_deref());
     let dispatch = chatcmd_storage::subagent_dispatch::facts_value(
-        row.get::<Option<String>, _>("dispatch_requested_model").as_deref(),
+        row.get::<Option<String>, _>("dispatch_requested_model")
+            .as_deref(),
         row.get::<Option<String>, _>("dispatch_route").as_deref(),
-        row.get::<Option<String>, _>("dispatch_effective_model").as_deref(),
+        row.get::<Option<String>, _>("dispatch_effective_model")
+            .as_deref(),
         row.get::<Option<i64>, _>("dispatch_effective_verified") == Some(1),
     );
     json!({

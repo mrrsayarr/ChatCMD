@@ -1,0 +1,38 @@
+.diagnostics-page{grid-template-columns:minmax(0,1fr);--diag-radius:4px}
+.diagnostics-page .diagnostics-range input,
+.diagnostics-page .diagnostics-filter-grid :is(input,select),
+.diagnostics-page .diagnostics-details,
+.diagnostics-page .diagnostics-details-json{border-radius:var(--diag-radius)}
+.diagnostics-page .diagnostics-severity{border-radius:3px;padding:4px 7px;font-size:9px;letter-spacing:.02em;text-transform:lowercase}
+.diag-tabs{display:flex;flex-wrap:wrap;gap:4px;border-bottom:1px solid var(--border)}
+.diag-tabs button{border-radius:var(--diag-radius) var(--diag-radius) 0 0;border:0;border-bottom:2px solid transparent;background:transparent;color:var(--muted);padding:9px 12px;cursor:pointer;font:inherit;font-weight:600;font-size:.78rem}
+.diag-tabs button:hover,.diag-tabs button[aria-current]{border-color:var(--accent);color:var(--accent);background:color-mix(in srgb,var(--accent) 6%,transparent)}
+.diag-live{margin-left:auto;align-self:center;font-size:.72rem;color:var(--muted)}
+.diag-live:before{content:'';display:inline-block;width:7px;height:7px;margin-right:6px;background:var(--muted);border-radius:50%}
+.diag-live[data-live=true]:before{background:var(--accent)}
+.diagnostics-page .diagnostics-summary{grid-template-columns:repeat(4,minmax(0,1fr))}
+.diagnostics-page .metric-card>div,.diagnostics-page .metric-card,.diag-runs>*,.diagnostics-profiler-table{min-width:0;overflow-wrap:anywhere}
+.diagnostics-page .metric-card strong{font-size:clamp(1rem,1.5vw,1.35rem)}
+.diag-health,.diag-runs,.diagnostics-profiler{display:grid;grid-template-columns:minmax(0,1fr);padding:16px;gap:12px}
+.diag-health small,.diag-run small,.diag-run time{color:var(--muted);overflow-wrap:anywhere}
+.diag-check{display:grid;grid-template-columns:minmax(130px,1fr) minmax(110px,1fr) 3fr;align-items:center;gap:10px;font-size:.8rem;border-top:1px solid var(--border);padding-top:10px}
+.diag-check span{color:var(--muted);font-weight:600}
+.diag-check [data-state=Healthy]{color:var(--accent)}
+.diag-check [data-state=Degraded]{color:#bc8000}
+.diag-run{border:1px solid var(--border);border-radius:var(--diag-radius);overflow-wrap:anywhere;font-size:.8rem}
+.diag-run summary{cursor:pointer;padding:13px;background:var(--surface-2);border-radius:var(--diag-radius)}
+.diag-run[open] summary{border-radius:var(--diag-radius) var(--diag-radius) 0 0;border-bottom:1px solid var(--border)}
+.diag-run-meta{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr));gap:8px;padding:12px}
+.diag-run ol{list-style:none;margin:0 16px;padding:0 0 10px}
+.diag-run li{position:relative;display:grid;grid-template-columns:190px minmax(0,1fr);padding:7px 0 7px 14px;border-left:1px solid var(--border);gap:5px;font-size:.74rem}
+.diag-run li:before{content:'';position:absolute;top:12px;left:-4px;width:7px;height:7px;background:var(--accent);border-radius:50%}
+.diag-run li code,.diag-run li small{display:block}
+.diag-runs form{align-items:end}
+.diagnostics-page .diagnostics-events-table{overflow:auto}
+.diagnostics-page .panel-title{flex-wrap:wrap}
+.diagnostics-page .diagnostics-troubleshooting p{line-height:1.45}
+.diagnostics-page .metric-card{min-height:0;padding:12px;gap:8px}
+.diagnostics-page .metric-card small{white-space:normal}
+.diagnostics-page .diagnostics-bars{height:88px}
+@media(max-width:1050px){.diagnostics-page .diagnostics-summary{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:640px){.diag-check{grid-template-columns:1fr 1fr}.diag-check small{grid-column:1/-1}.diag-run li{grid-template-columns:minmax(0,1fr)}.diag-tabs button{font-size:.72rem;padding:8px}.diag-live{margin:0;width:100%}.diagnostics-page .metric-icon{display:none}.diagnostics-page .metric-card{padding:10px}.diagnostics-page .diagnostics-range label{flex:1;min-width:120px}.diagnostics-page .diagnostics-range input{width:100%}.diag-runs,.diag-health{padding:10px}}

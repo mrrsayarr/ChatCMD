@@ -260,4 +260,6 @@ async fn extension_fallback_stays_pending_and_parent_wait_remains_active() {
 }
 
 mod regression;
+#[path = "subagent_tests/reservation_race.rs"]
+mod reservation_race;
 mod sync_authority;

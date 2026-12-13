@@ -9,6 +9,9 @@ use tempfile::TempDir;
 use super::*;
 use crate::runtime_host::user_message_tests::test_host;
 
+#[path = "subagent_picker_failure_tests.rs"]
+mod picker_failure_tests;
+
 #[path = "subagent_browser_completion_tests.rs"]
 mod browser_completion_tests;
 
@@ -17,8 +20,36 @@ const PARENT_TASK_ID: &str = "task-fallback-api-parent";
 const CHILD_TASK_ID: &str = "task-fallback-api-child";
 const PARENT_TURN_ID: &str = "turn-fallback-api-parent";
 
+#[tokio::test]
+async fn exhausted_attempt_rolls_back_when_child_status_write_fails() {
+    let (state, _dir) = fixture().await;
+    let pool = state.repository.pool();
+    sqlx::query("UPDATE subagent_runs SET fallback_attempts=3")
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query("CREATE TRIGGER reject_failure BEFORE UPDATE OF status ON tasks BEGIN SELECT RAISE(ABORT,'fixture'); END")
+        .execute(pool).await.unwrap();
+    let result = subagent_fallback_result(
+        State(state.clone()),
+        Path(SUBAGENT_ID.into()),
+        Json(serde_json::from_value(json!({"attempt":3,"status":"failed"})).unwrap()),
+    )
+    .await;
+    assert!(result.is_err());
+    let status: String = sqlx::query_scalar("SELECT status FROM subagent_runs WHERE id=?")
+        .bind(SUBAGENT_ID)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    assert_eq!(status, "pending");
+}
+
 async fn fixture() -> (Arc<AppState>, TempDir) {
     let (host, agent_id, directory) = test_host().await;
+    let _writer = host
+        .start_operational_telemetry()
+        .expect("telemetry writer");
     let state =
         Arc::new(host.test_app_state(directory.path().join("chatcmd.db").display().to_string()));
     sqlx::query(
@@ -62,7 +93,7 @@ async fn fixture() -> (Arc<AppState>, TempDir) {
 #[tokio::test]
 async fn pending_api_returns_queued_child_with_marker_and_parent_identity() {
     let (state, _directory) = fixture().await;
-    let Json(pending) = pending_subagent_fallbacks(State(state))
+    let Json(pending) = pending_subagent_fallbacks(State(state.clone()))
         .await
         .expect("pending fallback API");
     assert_eq!(pending.len(), 1);
@@ -72,6 +103,10 @@ async fn pending_api_returns_queued_child_with_marker_and_parent_identity() {
     assert_eq!(item["parentTaskId"], PARENT_TASK_ID);
     assert_eq!(item["parentTurnId"], PARENT_TURN_ID);
     assert_eq!(item["attempt"], 1);
+    assert_eq!(item["unclaimedDispatch"], true);
+    assert_eq!(heartbeat_call(state.clone(), 1).await["active"], true);
+    let Json(after) = pending_subagent_fallbacks(State(state)).await.unwrap();
+    assert_eq!(after[0]["unclaimedDispatch"], false);
     assert!(item["submittedContent"].as_str().is_some_and(|value| {
         value.starts_with("Sử dụng plugin @User message sync test để thực hiện yêu cầu sau:")
     }));
@@ -87,13 +122,25 @@ async fn started_callback_persists_conversation_identity_for_child_task() {
     let (state, _directory) = fixture().await;
     let conversation_id = "conversation-fallback-started";
     let conversation_url = "https://chatgpt.com/c/conversation-fallback-started";
+    let configured_app: String = sqlx::query_scalar(
+        "SELECT a.name FROM tasks t JOIN mcp_agents a ON a.id=t.agent_id WHERE t.id=?",
+    )
+    .bind(CHILD_TASK_ID)
+    .fetch_one(state.repository.pool())
+    .await
+    .expect("configured app name");
     let Json(result) = subagent_fallback_started(
         State(state.clone()),
         Path(SUBAGENT_ID.to_owned()),
         Json(SubagentFallbackStarted {
+            tab_id: None,
             attempt: 1,
             conversation_id: Some(conversation_id.to_owned()),
             conversation_url: Some(conversation_url.to_owned()),
+            connected_app: Some(configured_app.clone()),
+            selected_app_id: None,
+            selected_connected_app: Some(configured_app),
+            submitted: Some(true),
         }),
     )
     .await
@@ -118,6 +165,11 @@ async fn started_callback_persists_conversation_identity_for_child_task() {
             .await
             .expect("conversation identity link");
     assert_eq!(linked_task, CHILD_TASK_ID);
+    state.operational_telemetry.flush().await;
+    // A reported display name alone cannot attest an MCP binding.
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM telemetry_events WHERE operation='app_picker_confirmation' AND task_id=?")
+        .bind(CHILD_TASK_ID).fetch_one(state.repository.pool()).await.unwrap();
+    assert_eq!(count, 0);
 }
 
 #[tokio::test]
@@ -293,9 +345,14 @@ async fn heartbeat_call(state: Arc<AppState>, attempt: i64) -> Value {
         State(state),
         Path(SUBAGENT_ID.to_owned()),
         Json(SubagentFallbackStarted {
+            tab_id: None,
             attempt,
             conversation_id: None,
             conversation_url: None,
+            connected_app: None,
+            selected_app_id: None,
+            selected_connected_app: None,
+            submitted: None,
         }),
     )
     .await

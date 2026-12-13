@@ -127,8 +127,8 @@ tool_args!(GitCommitArgs {
     #[serde(default, alias = "path", skip_serializing_if = "Option::is_none")]
     cwd: Option<String>,
     message: String,
-    /// Commit every already-staged change. Fails closed if the worktree also has
-    /// unstaged or untracked changes; mutually exclusive with paths.
+    /// Explicitly stage and commit all tracked and untracked changes. Mutually
+    /// exclusive with paths. Review previewOnly before approving this scope.
     #[serde(default, skip_serializing_if = "is_false")]
     all: bool,
     /// Explicit path scope. Must be non-empty when all is false.

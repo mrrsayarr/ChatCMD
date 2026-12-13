@@ -62,3 +62,73 @@ test('duplicate run admission is logged with scoped IDs and no prompt text', asy
     && logText.includes('subagentId=child-1') && logText.includes('attempt=2'));
   assert.ok(!logText.includes('SECRET PROMPT'));
 });
+
+test('connected app runs require the new receiver capability before sending the prompt', async () => {
+  const sent = [];
+  const context = vm.createContext({
+    REQUEST_PREFIX: 'request:', CONVERSATION_PREFIX: 'conversation:', LOG_KEY: 'logs', MAX_LOGS: 20,
+    chrome: { tabs: { sendMessage: async (_tabId, payload) => {
+      sent.push(payload);
+      return { ok: true, captureProtocol: 2, renderProtocol: 1, captureReady: true };
+    } } },
+    logExtension: async () => {},
+  });
+  vm.runInContext(readFileSync(join(__dirname, 'background-io.js'), 'utf8'), context);
+  await assert.rejects(context.sendToChatGpt(5, {
+    type: 'chatcmd-chatgpt-run', requestId: 'subagent:child:1', submittedContent: 'SECRET',
+    connectedApp: 'Drive', requireConnectedApp: true,
+  }), { message: 'CHATCMD_APP_BRIDGE_OUTDATED' });
+  assert.deepEqual(sent.map((payload) => payload.type), ['chatcmd-content-alive']);
+});
+
+test('connected app selection errors preserve exact codes and submit only once', async () => {
+  const codes = ['CHATCMD_APP_NOT_FOUND', 'CHATCMD_APP_AMBIGUOUS', 'CHATCMD_APP_PICKER_UNAVAILABLE',
+    'CHATCMD_APP_UNCONFIRMED', 'CHATCMD_APP_NOT_CONFIGURED', 'CHATCMD_APP_BRIDGE_OUTDATED'];
+  for (const code of codes) {
+    const sent = [];
+    const context = vm.createContext({
+      LOG_KEY: 'logs', MAX_LOGS: 20,
+      chrome: { tabs: { sendMessage: async (_tabId, payload) => {
+        sent.push(payload);
+        if (payload.type === 'chatcmd-content-alive') return {
+          ok: true, captureProtocol: 2, renderProtocol: 1, captureReady: true, connectedAppRoutingProtocol: 2,
+        };
+        return { ok: false, error: code };
+      } }, storage: { local: { get: async (key) => ({ [key]: [] }), set: async () => {} } } },
+      logExtension: async () => {},
+    });
+    vm.runInContext(readFileSync(join(__dirname, 'background-io.js'), 'utf8'), context);
+    await assert.rejects(context.sendToChatGpt(5, {
+      type: 'chatcmd-chatgpt-run', requestId: 'subagent:child:1', submittedContent: 'SECRET',
+      connectedApp: 'Drive', requireConnectedApp: true,
+    }), { message: code });
+    assert.equal(sent.filter((payload) => payload.type === 'chatcmd-chatgpt-run').length, 1, code);
+  }
+});
+
+test('subagent started callback reports app selection after confirmed submit', async () => {
+  const requestId = 'subagent:child:1';
+  const posts = [];
+  const stored = { [`request:${requestId}`]: { mode: 'subagent', localBaseUrl: 'http://localhost:8080',
+    subagentId: 'child', attempt: 1, connectedApp: 'Drive', connectedAppId: 'connector_fixture', tabId: 5 } };
+  const context = vm.createContext({ REQUEST_PREFIX: 'request:', CONVERSATION_PREFIX: 'conversation:',
+    preferredConversationIdentity: async () => ({}),
+    chrome: { storage: { session: {
+      get: async (key) => key === null ? stored : { [key]: stored[key] },
+      set: async (values) => Object.assign(stored, values),
+    } }, tabs: { get: async () => ({ id: 5, url: 'https://chatgpt.com/' }) } },
+    AbortSignal, URL,
+    fetch: async (endpoint, options) => {
+      posts.push({ path: new URL(endpoint).pathname, body: JSON.parse(options.body) });
+      return { ok: true, status: 200, json: async () => ({ accepted: true }) };
+    },
+  });
+  vm.runInContext(readFileSync(join(__dirname, 'background-io.js'), 'utf8'), context);
+  await context.handleProgress({ requestId, stage: 'started', connectedApp: 'Drive',
+    selectedConnectedApp: 'Drive', selectedAppId: 'connector_fixture', submitted: true }, 5);
+  assert.equal(posts[0].path, '/api/local/subagents/child/fallback/started');
+  assert.equal(posts[0].body.connectedApp, 'Drive');
+  assert.equal(posts[0].body.selectedConnectedApp, 'Drive');
+  assert.equal(posts[0].body.selectedAppId, 'connector_fixture');
+  assert.equal(posts[0].body.submitted, true);
+});

@@ -40,8 +40,27 @@ export interface ActiveToolOperation {
   turnCorrelation?: string | null;
   sessionCorrelation?: string | null;
 }
+export type HealthStatus = 'Healthy' | 'Degraded' | 'Unavailable' | 'Not Configured' | 'Unknown';
+export interface DiagnosticsHealth {
+  checkedAtMs: number; version: string; platform: string; sqliteVersion: string | null;
+  schemaVersion: number | null; expectedSchema: number; catalogCount: number | null;
+  activeTasks: number | null; pendingSubagents: number | null; failedSubagents: number | null;
+  finalizerFailures: number | null; dropped: number; checks: Record<string,HealthStatus>;
+}
+export interface RunStage {
+  atMs: number; stage: string; requestId?: string; tool?: string; category?: string;
+  errorCode?: string; turnId?: string; tabId?: number;
+}
+export interface DiagnosticRun {
+  connectedAppConfigured?: boolean | null;
+  subagentId: string; parentTaskId: string; parentTurnId: string; childTaskId: string | null;
+  workerId: string | null; executionMode: string | null; status: string; attempt: number;
+  events: RunStage[]; truncated: boolean;
+}
+export interface RunPage { items: DiagnosticRun[]; total: number; page: number; pageSize: number }
+
 export interface TelemetrySummaryTotals { calls: number; success: number; failure: number; timeout: number; cancelled: number; averageDurationMs: number; maxDurationMs: number; errorRate: number }
-export interface TelemetryToolSummary { tool: string; calls: number; success: number; failure: number; timeout: number; cancelled: number; averageDurationMs: number; maxDurationMs: number; p50Ms: number | null; p95Ms: number | null; samples: number }
+export interface TelemetryToolSummary { medianMs?: number | null; errorCategory?: string | null; tool: string; calls: number; success: number; failure: number; timeout: number; cancelled: number; averageDurationMs: number; maxDurationMs: number; p50Ms: number | null; p95Ms: number | null; samples: number }
 export interface TelemetryDailyPoint { date: string; calls: number; success: number; failure: number; timeout: number; cancelled: number; averageDurationMs: number }
 export interface TelemetryCountBucket { key: string; count: number }
 export interface TelemetrySummary {
@@ -83,6 +102,9 @@ export interface ToolTelemetrySnapshot {
   historyLimit: number;
 }
 export interface SubagentFallbackRequest {
+  unclaimedDispatch?: boolean;
+  agentName?: string | null;
+  connectedAppId?: string | null;
   subagentId: string;
   parentTaskId?: string;
   parentTurnId?: string;
@@ -228,14 +250,18 @@ export const api = {
   databaseDiagnostics: () => request<DatabaseDiagnostics>('/api/local/diagnostics/database'),
   diagnosticLogs: () => request<DiagnosticLogs>('/api/local/diagnostics/logs'),
   toolDiagnostics: () => request<ToolTelemetrySnapshot>('/api/local/diagnostics/tools'),
-  telemetrySummary: (fromMs: number, toMs: number) => request<TelemetrySummary>(`/api/local/telemetry/summary?${new URLSearchParams({ fromMs: String(fromMs), toMs: String(toMs) })}`),
-  telemetryEvents: (query: TelemetryEventQuery) => {
+  diagnosticsHealth: (fromMs: number, toMs: number, signal?: AbortSignal) =>
+    request<DiagnosticsHealth>(`/api/local/telemetry/health?fromMs=${fromMs}&toMs=${toMs}`, { signal }),
+  diagnosticsTimeline: (query: Record<string,string>, signal?: AbortSignal) =>
+    request<RunPage>(`/api/local/telemetry/timeline?${new URLSearchParams(query)}`, { signal }),
+  telemetrySummary: (fromMs: number, toMs: number, signal?: AbortSignal) => request<TelemetrySummary>(`/api/local/telemetry/summary?${new URLSearchParams({ fromMs: String(fromMs), toMs: String(toMs) })}`, {signal}),
+  telemetryEvents: (query: TelemetryEventQuery, signal?: AbortSignal) => {
     const params = new URLSearchParams({ fromMs: String(query.fromMs), toMs: String(query.toMs) });
     for (const [key, value] of Object.entries(query)) {
       if (key === 'fromMs' || key === 'toMs' || value === undefined || value === '') continue;
       params.set(key, String(value));
     }
-    return request<TelemetryEventsPage>(`/api/local/telemetry/events?${params}`);
+    return request<TelemetryEventsPage>(`/api/local/telemetry/events?${params}`, {signal});
   },
   deleteAllUserData: () => request<void>('/api/local/diagnostics/user-data', { method: 'DELETE' }),
 };

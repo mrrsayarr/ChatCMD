@@ -37,6 +37,10 @@ mod tool_event_projection;
 mod turn_file_changes;
 mod user_message;
 #[cfg(test)]
+mod user_message_path_bridge_tests;
+#[cfg(test)]
+mod user_message_path_scope_tests;
+#[cfg(test)]
 mod user_message_path_tests;
 #[cfg(test)]
 mod user_message_project_tests;
@@ -470,7 +474,16 @@ impl RuntimeApi for RuntimeHost {
                 .await
         })
     }
-    fn record_subagent_dispatch<'a>(&'a self, child_task_id: &'a str, facts: &'a Value) -> BoxFuture<'a, RuntimeResult<()>> { Box::pin(async move { self.record_subagent_dispatch_facts(child_task_id, facts).await }) }
+    fn record_subagent_dispatch<'a>(
+        &'a self,
+        child_task_id: &'a str,
+        facts: &'a Value,
+    ) -> BoxFuture<'a, RuntimeResult<()>> {
+        Box::pin(async move {
+            self.record_subagent_dispatch_facts(child_task_id, facts)
+                .await
+        })
+    }
 }
 
 pub(super) fn parse<T: DeserializeOwned>(value: Value) -> RuntimeResult<T> {

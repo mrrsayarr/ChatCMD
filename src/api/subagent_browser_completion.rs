@@ -91,6 +91,12 @@ pub(super) async fn recover_claimed_final(
     let Some(started) = row.get::<Option<i64>, _>("started_at_ms") else {
         return Ok(rejected("child_not_started"));
     };
+    if row
+        .get::<Option<i64>, _>("lease_expires_at_ms")
+        .is_none_or(|lease| lease <= now)
+    {
+        return Ok(rejected("child_lease_expired"));
+    }
     if now >= started.saturating_add(row.get::<i64, _>("max_runtime_ms")) {
         return Ok(rejected("child_deadline_elapsed"));
     }
@@ -200,9 +206,44 @@ pub(super) async fn recover_claimed_final(
         .bind(now).bind(&child).execute(&mut *tx).await.map_err(db_problem)?;
     tx.commit().await.map_err(db_problem)?;
     super::super::chatgpt_support::publish(state, &event_id, "status", &child, turn, payload);
-    publish_subagent_fallback_terminal(state, &row, &child, "completed", None);
+    super::fallback_events::publish_terminal(state, &row, &child, "completed", None);
     Ok(
         json!({"accepted":true,"completed":true,"status":"completed","attempt":attempt,
         "retryScheduled":false,"completionSource":"browserFinal","mcpFinalizerReceived":false}),
     )
+}
+
+/// Persist only a first-seen timestamp, never a pre-claim answer. A duplicate
+/// callback or a process restart cannot extend the synchronization budget.
+pub(super) async fn awaiting_sync(
+    state: &AppState,
+    run: &str,
+    child: &str,
+    attempt: i64,
+    now: i64,
+) -> Result<bool, Problem> {
+    let key = format!("subagent-sync:{run}:{attempt}");
+    let mut tx = state
+        .repository
+        .pool()
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(db_problem)?;
+    sqlx::query("INSERT INTO timeline_events(event_id,task_id,actor,kind,idempotency_key,payload_json,created_at_ms)
+        SELECT ?,child_task_id,'system','status',?,?,? FROM subagent_runs
+        WHERE id=? AND child_task_id=? AND status='pending' AND fallback_attempts=?
+        AND fallback_state IN ('requested','started') ON CONFLICT(event_id) DO NOTHING")
+        .bind(&key).bind(&key).bind(json!({"status":"awaiting_mcp_sync","attempt":attempt}).to_string())
+        .bind(now).bind(run).bind(child).bind(attempt)
+        .execute(&mut *tx).await.map_err(db_problem)?;
+    let first: Option<i64> = sqlx::query_scalar(
+        "SELECT created_at_ms FROM timeline_events WHERE event_id=? AND task_id=?",
+    )
+    .bind(key)
+    .bind(child)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(db_problem)?;
+    tx.commit().await.map_err(db_problem)?;
+    Ok(first.is_some_and(|at| now.saturating_sub(at) < FINALIZATION_GRACE_MS))
 }

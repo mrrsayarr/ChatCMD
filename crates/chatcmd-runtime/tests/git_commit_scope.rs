@@ -436,7 +436,7 @@ async fn preview_binds_selected_worktree_bytes_not_only_the_path() {
 }
 
 #[tokio::test]
-async fn all_rejects_unstaged_or_untracked_changes_without_mutating_index() {
+async fn all_preview_lists_worktree_changes_and_rejects_stale_bytes_without_staging() {
     let directory = repository();
     write(&directory.path().join("tracked.txt"), "base\n");
     commit_all(directory.path(), "base");
@@ -445,18 +445,41 @@ async fn all_rejects_unstaged_or_untracked_changes_without_mutating_index() {
     let index_before = git(directory.path(), &["diff", "--cached", "--binary"]);
     let head_before = git(directory.path(), &["rev-parse", "HEAD"]);
 
-    let error = service(directory.path())
+    let git_service = service(directory.path());
+    let options = GitRunOptions::default();
+    let preview = git_service
         .preview_commit_with_options(
             directory.path(),
             true,
             &[],
-            &GitRunOptions::default(),
+            &options,
             CancellationToken::new(),
         )
         .await
-        .expect_err("all must not implicitly stage worktree changes");
-
-    assert_eq!(error.code, "git_scope_conflict");
+        .expect("explicit all scope");
+    assert_eq!(preview.unstaged_paths, ["tracked.txt"]);
+    assert_eq!(preview.untracked_paths, ["untracked.txt"]);
+    assert_eq!(
+        git(directory.path(), &["diff", "--cached", "--binary"]),
+        index_before
+    );
+    write(
+        &directory.path().join("untracked.txt"),
+        "changed since approval\n",
+    );
+    let error = git_service
+        .commit_previewed_with_options(
+            directory.path(),
+            "stale",
+            true,
+            &[],
+            &preview,
+            &options,
+            CancellationToken::new(),
+        )
+        .await
+        .expect_err("changed bytes must invalidate all scope before staging");
+    assert_eq!(error.code, "git_scope_changed");
     assert_eq!(
         git(directory.path(), &["diff", "--cached", "--binary"]),
         index_before

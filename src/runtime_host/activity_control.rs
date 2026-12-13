@@ -204,6 +204,20 @@ impl ActivityRegistry {
         })
     }
 
+    pub(crate) fn has_active_task(&self, task_id: &str) -> bool {
+        let active = self.active.lock().map_or(true, |active| {
+            active
+                .values()
+                .any(|activity| activity.context.task_id.as_deref() == Some(task_id))
+        });
+        active
+            || self.in_flight.lock().map_or(true, |calls| {
+                calls
+                    .values()
+                    .any(|context| context.task_id.as_deref() == Some(task_id))
+            })
+    }
+
     pub(crate) fn cancel_task(&self, task_id: &str) {
         let cancellations = self.active.lock().map_or_else(
             |_| Vec::new(),

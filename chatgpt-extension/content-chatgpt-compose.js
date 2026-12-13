@@ -25,7 +25,11 @@ function create(deps) {
     );
   }
 
-  async function submitPrompt(expectedText) {
+  async function submitPrompt(expectedText, message, current) {
+    if (message?.requireConnectedApp || message?.requestId?.startsWith('subagent:')) {
+      if (!globalThis.ChatCmdAppPicker || !message.requireConnectedApp) throw new Error('CHATCMD_APP_BRIDGE_OUTDATED');
+      return globalThis.ChatCmdAppPicker.submit(message, deps, current);
+    }
     await delay(100);
     let lastWrittenComposer = null;
     let lastWriteAt = 0;

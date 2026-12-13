@@ -1,0 +1,13 @@
+.diagnostics-profiler{display:grid;gap:10px;min-width:0}
+.diagnostics-profiler-note{margin:0;color:var(--muted);font-size:.72rem}
+.diagnostics-profiler-highlights{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:8px}
+.diagnostics-profiler-highlights>div{display:grid;gap:3px;padding:9px 11px;border:1px solid var(--border);border-radius:var(--diag-radius,4px);background:var(--surface-2);min-width:0}
+.diagnostics-profiler-highlights span{font-size:.66rem;color:var(--muted)}
+.diagnostics-profiler-highlights strong{font-size:.78rem;overflow-wrap:anywhere}
+.diagnostics-profiler-table{max-width:100%;overflow-x:auto}
+.diagnostics-profiler-sort{padding:0;border:0;background:none;color:inherit;font:inherit;font-weight:700;text-align:left;white-space:nowrap;cursor:pointer}
+.diagnostics-profiler-sort:focus-visible,.diagnostics-profiler-toggle:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.diagnostics-profiler-toggle{min-height:28px;padding:3px 8px;font-size:.68rem}
+.diagnostics-profiler-detail{display:flex;flex-wrap:wrap;gap:6px 14px;padding:5px 2px;font-size:.72rem}
+.diagnostics-profiler-detail span{color:var(--muted)}
+@media(max-width:700px){.diagnostics-profiler-table table{min-width:850px}}

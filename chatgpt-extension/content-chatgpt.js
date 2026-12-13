@@ -24,14 +24,12 @@ const waitForAssistant = globalThis.ChatCmdMonitor.create({
   isTerminalRequestState: (...args) => isTerminalRequestState(...args),
   delay: (...args) => delay(...args)
 });
-
 void globalThis.ChatCmdRuntime.sendMessage({ type: 'chatcmd-return-binding-status' }, (response) => {
   if (response?.ok && response.enabled) globalThis.ChatCmdConversationUi?.renderReturnToChatCmd(true, response.language);
 });
-
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (!globalThis.ChatCmdRuntime.current(CONTENT_CONTEXT)) return false;
-  if (message?.type === 'chatcmd-content-alive' && message.kind === 'chatgpt') { sendResponse({ ok: true, kind: 'chatgpt', captureProtocol: 2, compactProtocol: globalThis.ChatCmdCompact?.version, clockProtocol: globalThis.ChatCmdCaptureClock?.version, renderProtocol: globalThis.ChatCmdRenderBridge?.version, captureReady: Boolean(globalThis.ChatCmdCaptureClock && globalThis.ChatCmdObserver && globalThis.ChatCmdTranscript && globalThis.ChatCmdNativeCapture) }); return false; }
+  if (message?.type === 'chatcmd-content-alive' && message.kind === 'chatgpt') { sendResponse({ ok: true, kind: 'chatgpt', connectedAppRoutingProtocol: globalThis.ChatCmdAppPicker?.version, captureProtocol: 2, compactProtocol: globalThis.ChatCmdCompact?.version, clockProtocol: globalThis.ChatCmdCaptureClock?.version, renderProtocol: globalThis.ChatCmdRenderBridge?.version, captureReady: Boolean(globalThis.ChatCmdCaptureClock && globalThis.ChatCmdObserver && globalThis.ChatCmdTranscript && globalThis.ChatCmdNativeCapture) }); return false; }
   if (message?.type === 'chatcmd-chatgpt-run') {
     if (message.requestId && activeRequest?.id === message.requestId) { console.warn('[ChatCMD bridge] duplicate chatgpt-run ignored', chatGptRunDiagnostic(message)); sendResponse({ ok: true, duplicate: true, requestId: message.requestId }); return false; }
     const composer = findComposer();
@@ -85,14 +83,13 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   }
   return false;
 });
-
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') scheduleActiveRequestReconcile();
 });
 window.addEventListener('focus', scheduleActiveRequestReconcile);
-
 async function runRequest(message) {
   const owner = activeRequest;
+  if (message.requireConnectedApp) message.submittedContent += '\n\n[[CHATCMD-REQUEST:' + message.requestId + ']]';
   let started = false;
   let conversationId;
   let conversationUrl;
@@ -106,12 +103,12 @@ async function runRequest(message) {
     });
     await attachFiles(composer, message.attachments);
     if (activeRequest !== owner) return;
-    await submitPrompt(message.submittedContent);
+    const selected = await submitPrompt(message.submittedContent, message, () => activeRequest === owner && !owner.stopRequested && globalThis.ChatCmdRuntime.current(CONTENT_CONTEXT));
     ({ conversationId, conversationUrl } = await waitForConversationIdentity());
     started = true;
     await progress({
       requestId: message.requestId,
-      stage: 'started',
+      stage: 'started', ...(selected || {}),
       conversationId,
       conversationUrl,
       model: message.model || 'Auto',
@@ -348,6 +345,7 @@ function setComposerText(composer, text) {
 
 const composerBridge = globalThis.ChatCmdComposerBridge.create({
   findComposer: (...args) => findComposer(...args),
+  requestState,
   findSendButton: (...args) => findSendButton(...args),
   findStopButton: (...args) => findStopButton(...args),
   setComposerText: (...args) => setComposerText(...args),

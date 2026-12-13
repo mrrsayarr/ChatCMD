@@ -110,6 +110,14 @@ impl RuntimeHost {
             .as_object_mut()
             .expect("static object")
             .extend(sanitized.as_object().expect("static object").clone());
+        if route == Some("extensionFallback")
+            && let Some(configured) = facts
+                .get("connectedAppConfigured")
+                .or_else(|| existing.get("connectedAppConfigured"))
+                .and_then(Value::as_bool)
+        {
+            payload["connectedAppConfigured"] = json!(configured);
+        }
         let now = now_ms();
         sqlx::query("INSERT INTO timeline_events(event_id,task_id,turn_id,session_id,actor,kind,idempotency_key,payload_json,metadata_json,created_at_ms) VALUES(?,?,NULL,NULL,'system','status',?,?,NULL,?) ON CONFLICT(event_id) DO UPDATE SET payload_json=excluded.payload_json,created_at_ms=excluded.created_at_ms")
             .bind(&key)

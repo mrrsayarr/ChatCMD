@@ -58,25 +58,50 @@ async fn root_api_includes_server_dispatch_facts_and_explicit_work_outcome() {
     }
     // Real server writer: sampling child keeps its verified model; the browser
     // route must drop a picker label even when a caller claims it verified.
-    host.record_subagent_dispatch_facts("child", &json!({
-        "requestedModel": " GPT-Requested ", "dispatchRoute": "samplingTools",
-        "effectiveModel": " GPT-Actual ", "effectiveModelVerified": true
-    }))
+    host.record_subagent_dispatch_facts(
+        "child",
+        &json!({
+            "requestedModel": " GPT-Requested ", "dispatchRoute": "samplingTools",
+            "effectiveModel": " GPT-Actual ", "effectiveModelVerified": true
+        }),
+    )
     .await
     .unwrap();
-    host.record_subagent_dispatch_facts("browser", &json!({
-        "requestedModel": "GPT-Requested", "dispatchRoute": "extensionFallback",
-        "effectiveModel": "GPT-Picker", "effectiveModelVerified": true
-    }))
+    host.record_subagent_dispatch_facts(
+        "browser",
+        &json!({
+            "requestedModel": "GPT-Requested", "dispatchRoute": "extensionFallback",
+            "effectiveModel": "GPT-Picker", "effectiveModelVerified": true
+        }),
+    )
     .await
     .unwrap();
     // Durable report events for the sampling child: final + agent-declared partial.
     for (event_id, kind, payload, at) in [
-        ("child-user", "message", json!({"role": "user", "content": "CMDGPT_SUBAGENT_ID=subagent-child"}), now - 4_000),
-        ("child-final", "status", json!({"status": "completed", "tool": "agent_turn_complete", "content": "partial findings"}), now - 3_000),
-        ("child-quality", "status", json!({"status": "quality", "finalEventId": "child-final", "qualityReport": {"workOutcome": "partial", "workOutcomeProvenance": "agentDeclared"}}), now - 2_000),
+        (
+            "child-user",
+            "message",
+            json!({"role": "user", "content": "CMDGPT_SUBAGENT_ID=subagent-child"}),
+            now - 4_000,
+        ),
+        (
+            "child-final",
+            "status",
+            json!({"status": "completed", "tool": "agent_turn_complete", "content": "partial findings"}),
+            now - 3_000,
+        ),
+        (
+            "child-quality",
+            "status",
+            json!({"status": "quality", "finalEventId": "child-final", "qualityReport": {"workOutcome": "partial", "workOutcomeProvenance": "agentDeclared"}}),
+            now - 2_000,
+        ),
     ] {
-        let actor = if event_id == "child-user" { "user" } else { "assistant" };
+        let actor = if event_id == "child-user" {
+            "user"
+        } else {
+            "assistant"
+        };
         sqlx::query("INSERT INTO timeline_events(event_id,task_id,turn_id,actor,kind,idempotency_key,payload_json,created_at_ms) VALUES(?,?,?,?,?,?,?,?)")
             .bind(event_id).bind("child").bind("turn-subagent-child").bind(actor).bind(kind).bind(event_id).bind(payload.to_string()).bind(at)
             .execute(state.repository.pool()).await.unwrap();
@@ -91,11 +116,18 @@ async fn root_api_includes_server_dispatch_facts_and_explicit_work_outcome() {
     assert_eq!(child["effectiveModel"], "GPT-Actual");
     assert_eq!(child["effectiveModelVerified"], true);
     assert_eq!(child["status"], "completed");
-    assert_eq!(child["workOutcome"], "partial", "explicit report outcome, not lifecycle");
+    assert_eq!(
+        child["workOutcome"], "partial",
+        "explicit report outcome, not lifecycle"
+    );
     assert_eq!(child["workOutcomeProvenance"], "agentDeclared");
     let browser = runs.iter().find(|v| v["taskId"] == "browser").unwrap();
     assert_eq!(browser["dispatchRoute"], "extensionFallback");
-    assert_eq!(browser["effectiveModel"], Value::Null, "browser effective model stays unknown");
+    assert_eq!(
+        browser["effectiveModel"],
+        Value::Null,
+        "browser effective model stays unknown"
+    );
     assert_eq!(browser["effectiveModelVerified"], false);
     assert_eq!(browser["status"], "completed");
     assert_eq!(

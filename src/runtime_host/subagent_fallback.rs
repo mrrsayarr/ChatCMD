@@ -6,6 +6,30 @@ use super::{RuntimeHost, now_ms};
 
 pub(super) const MAX_EXTENSION_FALLBACK_ATTEMPTS: i64 = 3;
 
+/// Only accept independently provisioned, non-secret picker identities.
+/// Never infer a ChatGPT app binding from an MCP profile label or live DOM row.
+pub(crate) fn connected_app_id(profile: Option<&str>) -> Option<String> {
+    let config = std::env::var("CHATCMD_MCP_APP_IDS").ok()?;
+    app_id_from(&config, profile?)
+}
+
+fn app_id_from(config: &str, profile: &str) -> Option<String> {
+    let bindings: std::collections::HashMap<String, String> = serde_json::from_str(config).ok()?;
+    let id = bindings.get(profile)?;
+    if profile.trim().is_empty()
+        || profile.eq_ignore_ascii_case("chrome")
+        || id.eq_ignore_ascii_case("connector_openai_browser")
+        || !(1..=160).contains(&id.len())
+        || !id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"_-.".contains(&c))
+        || bindings.values().filter(|value| *value == id).count() != 1
+    {
+        return None;
+    }
+    Some(id.clone())
+}
+
 /// Browser children own their MCP lifecycle; sampling children use a different protocol.
 /// Shared by first dispatch and API retries so both use the same compact routing contract.
 pub(crate) fn browser_subagent_prompt(
@@ -37,7 +61,25 @@ pub(crate) fn browser_subagent_prompt(
 
 #[cfg(test)]
 mod prompt_tests {
-    use super::browser_subagent_prompt;
+    use super::{app_id_from, browser_subagent_prompt};
+
+    #[test]
+    fn browser_app_binding_requires_unique_profile_and_non_browser_id() {
+        let valid = r#"{"OpenCode":"connector_fixture"}"#;
+        assert_eq!(
+            app_id_from(valid, "OpenCode").as_deref(),
+            Some("connector_fixture")
+        );
+        assert!(app_id_from(valid, "Unknown").is_none());
+        for config in [
+            r#"{"OpenCode":"connector_openai_browser"}"#,
+            r#"{"OpenCode":"same","Other":"same"}"#,
+            r#"{"OpenCode":"invalid/link"}"#,
+            "{}",
+        ] {
+            assert!(app_id_from(config, "OpenCode").is_none());
+        }
+    }
 
     #[test]
     fn browser_subagent_prompt_uses_marker_only_sync_and_neutral_lifecycle() {
@@ -147,12 +189,23 @@ impl RuntimeHost {
         .execute(self.repository.pool())
         .await
         .map_err(|_| RuntimeError::new("storage_error", "sub-agent fallback request could not be persisted"))?;
+        let agent_name =
+            sqlx::query_scalar::<_, String>("SELECT name FROM mcp_agents WHERE id=? LIMIT 1")
+                .bind(&parent_context.agent_id)
+                .fetch_optional(self.repository.pool())
+                .await
+                .ok()
+                .flatten();
+        let app_id = connected_app_id(agent_name.as_deref());
         let dispatch_facts = json!({
+            "connectedAppConfigured": app_id.is_some(),
             "dispatchRoute": "extensionFallback", "dispatchMode": "extensionFallback",
             "requestedModel": registration.get("requestedModel").and_then(Value::as_str),
             "effectiveModel": Value::Null, "effectiveModelVerified": false
         });
-        let _ = self.record_subagent_dispatch_facts(child_task_id, &dispatch_facts).await;
+        let _ = self
+            .record_subagent_dispatch_facts(child_task_id, &dispatch_facts)
+            .await;
 
         let parent_task_id = row.get::<String, _>("parent_task_id");
         let parent_turn_id = row.get::<String, _>("parent_turn_id");
@@ -165,13 +218,6 @@ impl RuntimeHost {
         .await
         .ok()
         .flatten();
-        let agent_name =
-            sqlx::query_scalar::<_, String>("SELECT name FROM mcp_agents WHERE id=? LIMIT 1")
-                .bind(&parent_context.agent_id)
-                .fetch_optional(self.repository.pool())
-                .await
-                .ok()
-                .flatten();
         let submitted_content = browser_subagent_prompt(
             agent_name.as_deref(),
             delegated_prompt,
@@ -190,6 +236,8 @@ impl RuntimeHost {
                 "parentTurnId": parent_turn_id,
                 "childTaskId": child_task_id,
                 "name": name,
+                "agentName": agent_name,
+                "connectedAppId": app_id,
                 "projectFolder": project_folder,
                 "submittedContent": submitted_content,
                 "attempt": attempt,

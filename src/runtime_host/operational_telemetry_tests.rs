@@ -413,3 +413,37 @@ fn messages_and_details_are_redacted_before_persistence() {
     .expect("sanitized details");
     assert_eq!(details, json!({"reason": "timeout", "count": 3}));
 }
+
+#[tokio::test]
+async fn tool_receipt_preserves_resolved_identity_without_raw_transport() {
+    let (host, agent, _dir) = test_host().await;
+    let _writer = host.start_operational_telemetry().unwrap();
+    let mut ctx =
+        chatcmd_runtime::OperationContext::new("correlation-sync", &agent, "agent_user_message");
+    ctx.mcp_session_id = Some("private-transport-sample".into());
+    let accepted = host
+        .call_persisted(
+            "agent_user_message",
+            ctx,
+            json!({"content":"private-turn-sample"}),
+        )
+        .await
+        .unwrap();
+    host.telemetry_store.flush().await;
+    let (task,turn,details):(Option<String>,Option<String>,Option<String>)=sqlx::query_as(
+        "SELECT task_id,turn_id,details_json FROM telemetry_events WHERE request_id='correlation-sync' AND kind='tool_call'"
+    ).fetch_one(host.repository.pool()).await.unwrap();
+    assert_eq!(task.as_deref(), accepted["taskId"].as_str());
+    assert_eq!(turn.as_deref(), accepted["turnId"].as_str());
+    let details = details.unwrap();
+    assert!(!details.contains("private-"));
+    let info: serde_json::Value = serde_json::from_str(&details).unwrap();
+    assert!(
+        info["transportRef"]
+            .as_str()
+            .unwrap()
+            .starts_with("transport-")
+    );
+    assert_eq!(info["taskProvided"], false);
+    assert_eq!(info["turnProvided"], false);
+}

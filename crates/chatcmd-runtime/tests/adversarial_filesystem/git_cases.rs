@@ -211,7 +211,15 @@ async fn git_corrupt_repository_and_index_lock_fail_without_panicking() {
         .expect("locked index returns bounded outcome");
     assert_ne!(output.exit_code, Some(0));
     match output.structured {
-        Some(GitStructuredOutput::Commit(data)) => assert_eq!(data.phase, "commitHooksIncluded"),
+        Some(GitStructuredOutput::Commit(data)) => {
+            assert_eq!(data.phase, "staging");
+            assert!(!data.hooks_included);
+            assert!(data.commit_hash.is_none());
+            assert_eq!(
+                std::fs::read(locked.path().join(".git/index.lock")).unwrap(),
+                b"locked\n"
+            );
+        }
         other => panic!("expected commit failure metadata, got {other:?}"),
     }
 }

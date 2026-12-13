@@ -60,11 +60,7 @@ pub(super) async fn create_request(
     // bridge starts, so it must be an absolute existing directory; reject
     // anything else (relative, missing, or a file) before persisting it.
     let project_folder = canonical_structured_project_folder(input.project_folder.as_deref())?;
-    let submitted = wrapped_message(
-        &agent_name,
-        project_folder.as_deref(),
-        input.content.trim(),
-    );
+    let submitted = wrapped_message(&agent_name, project_folder.as_deref(), input.content.trim());
     let now = now_ms();
     let request_id = Uuid::new_v4().to_string();
     let turn_id = format!("chatgpt-turn-{}", Uuid::new_v4());
@@ -160,7 +156,8 @@ pub(super) async fn continue_message(
                 .as_deref()
                 .is_some_and(|value| !value.trim().is_empty())
             {
-                let candidate = canonical_structured_project_folder(input.project_folder.as_deref())?;
+                let candidate =
+                    canonical_structured_project_folder(input.project_folder.as_deref())?;
                 let candidate = candidate.as_deref().unwrap_or_default();
                 let matches = match canonical_structured_project_folder(Some(existing.as_str())) {
                     Ok(Some(existing_canonical)) => existing_canonical == candidate,

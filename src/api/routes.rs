@@ -182,6 +182,14 @@ pub(crate) fn router(state: Arc<AppState>) -> Router<Arc<AppState>> {
         .route("/diagnostics/database", get(database_diagnostics))
         .route("/diagnostics/tools", get(tool_diagnostics))
         .route("/diagnostics/logs", get(diagnostic_logs))
+        .route(
+            "/telemetry/health",
+            get(super::diagnostics_health::diagnostics_health),
+        )
+        .route(
+            "/telemetry/timeline",
+            get(super::diagnostics_timeline::diagnostics_timeline),
+        )
         .route("/telemetry/summary", get(telemetry_summary))
         .route("/telemetry/events", get(telemetry_events))
         .route(
@@ -210,7 +218,30 @@ pub(crate) fn router(state: Arc<AppState>) -> Router<Arc<AppState>> {
 }
 
 async fn management_header(request: Request, next: Next) -> Result<Response, Problem> {
-    let caller = request.headers().get("x-chatcmdclient");
+    let headers = request.headers();
+    if request.uri().path().starts_with("/telemetry/")
+        && (headers
+            .get("sec-fetch-site")
+            .is_some_and(|site| site == "cross-site")
+            || headers.get("origin").is_some_and(|origin| {
+                let host = headers
+                    .get("host")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or_default();
+                !["http", "https"].iter().any(|scheme| {
+                    origin.to_str().is_ok_and(|value| {
+                        value.eq_ignore_ascii_case(&format!("{scheme}://{host}"))
+                    })
+                })
+            }))
+    {
+        return Err(Problem::new(
+            StatusCode::FORBIDDEN,
+            "Forbidden",
+            "Cross-origin diagnostics are not allowed.",
+        ));
+    }
+    let caller = headers.get("x-chatcmdclient");
     if caller == Some(&HeaderValue::from_static("local-ui"))
         || caller == Some(&HeaderValue::from_static("chatgpt-extension"))
     {

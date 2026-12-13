@@ -8,7 +8,19 @@ import { closeSubagentFallbackTab, dispatchSubagentFallback } from '../chatgptBr
 const events = vi.hoisted(() => ({ listener: null as ((event: TimelineEvent) => void) | null }));
 vi.mock('../realtime', () => ({ useRealtime: (callback: (event: TimelineEvent) => void) => { events.listener = callback; return 'online'; } }));
 vi.mock('../api', () => ({ api: { pendingSubagentFallbacks: vi.fn(async () => []) } }));
-vi.mock('../chatgptBridge', () => ({ closeSubagentFallbackTab: vi.fn(async () => undefined), dispatchSubagentFallback: vi.fn() }));
+vi.mock('../chatgptBridge', () => ({ chatGptExtensionAvailable: vi.fn(async () => true), closeSubagentFallbackTab: vi.fn(async () => undefined), dispatchSubagentFallback: vi.fn() }));
+
+it('recovers an explicitly undispatched child without a conversation after reconnect', async () => {
+  vi.mocked(api.pendingSubagentFallbacks).mockResolvedValueOnce([{
+    subagentId: 'queued', childTaskId: 'task-queued', name: 'Queued', agentName: 'OpenCode', connectedAppId: 'connector_fixture',
+    submittedContent: 'Read one file', attempt: 1, maxAttempts: 3,
+    conversationUrl: null, unclaimedDispatch: true,
+  }]);
+  render(<GlobalSubagentFallbackBridge />);
+  await waitFor(() => expect(dispatchSubagentFallback).toHaveBeenCalledWith(
+    expect.objectContaining({ subagentId: 'queued', attempt: 1, connectedApp: 'OpenCode', connectedAppId: 'connector_fixture' }),
+  ));
+});
 
 beforeEach(() => {
   vi.clearAllMocks();

@@ -1,11 +1,19 @@
 import { AlertTriangle, ChevronLeft, ChevronRight, Copy, Download, ExternalLink, Gauge, RefreshCw, Search } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
-import { api, type TelemetryEvent, type TelemetryEventsPage, type TelemetrySummary } from '../api';
+import { api, type DiagnosticsHealth, type TelemetryEvent, type TelemetryEventsPage, type TelemetrySummary } from '../api';
 import { ErrorState, Loading, PageHeading } from '../components';
 import { formatAppNumber, tr } from '../i18n';
-import { copySummary, defaultUtcRange, exportEventsJson, formatMs, percentileText, utcRange } from './diagnosticsData';
+import { copySummary, defaultUtcRange, exportEventsJson, formatMs, downloadDiagnostics, utcRange } from './diagnosticsData';
 
+import { DiagnosticsProfiler } from './DiagnosticsProfiler';
+import { DiagnosticsTimeline } from './DiagnosticsTimeline';
+import { HealthChecks, Troubleshooting, type BrowserCheck } from './DiagnosticEvidence';
+import { diagnosticsBrowserStatus } from '../chatgptBridge';
+import { useDiagnosticUpdates } from './useDiagnosticUpdates';
+import './DiagnosticsCenter.css';
+
+const sections = ['Overview','MCP performance','Subagent timeline','Errors','Health checks'] as const;
 const PAGE_SIZE = 50;
 const SEVERITIES = ['', 'warning', 'error', 'critical', 'info'];
 
@@ -30,30 +38,59 @@ export function DiagnosticsPage() {
   const [eventsLoading, setEventsLoading] = useState(true);
   const [selected, setSelected] = useState<TelemetryEvent | null>(null);
 
-  const loadSummary = useCallback(async () => {
-    if (!range) { setSummaryError(tr('Select a valid date range.')); setSummaryLoading(false); return; }
-    setSummaryLoading(true); setSummaryError('');
-    try { setSummary(await api.telemetrySummary(range.fromMs, range.toMs)); }
-    catch (reason) { setSummaryError(reason instanceof Error ? reason.message : tr('Could not load telemetry summary.')); }
-    finally { setSummaryLoading(false); }
-  }, [range]);
+  const [section,setSection]=useState<typeof sections[number]>('Overview');
+  const [health,setHealth]=useState<DiagnosticsHealth>();
+  const [healthError,setHealthError]=useState(false);
+  const [browser,setBrowser]=useState<BrowserCheck>();
+  const {revision,activity,refresh,connection,stale}=useDiagnosticUpdates();
+  const showEvents=section==='Overview'||section==='Errors';
+  const livePage=page===1 && !selected ? activity : 0;
 
-  const loadEvents = useCallback(async () => {
-    if (!range) { setEventsError(tr('Select a valid date range.')); setEventsLoading(false); return; }
-    setEventsLoading(true); setEventsError('');
-    try {
-      setEvents(await api.telemetryEvents({
-        fromMs: range.fromMs, toMs: range.toMs, page, pageSize: PAGE_SIZE,
-        severity: severity || undefined, category: category || undefined,
-        component: component || undefined, tool: tool || undefined,
-        taskId: taskId || undefined, q: search || undefined,
-      }));
-    } catch (reason) { setEventsError(reason instanceof Error ? reason.message : tr('Could not load diagnostics.')); }
-    finally { setEventsLoading(false); }
-  }, [range, page, severity, category, component, tool, taskId, search]);
+  useEffect(()=>{
+    if(!range) return;
+    const {fromMs,toMs}=range;
+    const controller=new AbortController();
+    const {signal}=controller;
+    setSummaryLoading(true); setSummaryError(''); setSummary(undefined);
+    void api.telemetrySummary(fromMs,toMs,signal).then(value=>{if(!signal.aborted)setSummary(value);})
+      .catch(()=>{if(!signal.aborted)setSummaryError(tr('Could not load telemetry summary.'));})
+      .finally(()=>{if(!signal.aborted)setSummaryLoading(false);});
+    return ()=>controller.abort();
+  },[range,revision]);
 
-  useEffect(() => { void loadSummary(); }, [loadSummary]);
-  useEffect(() => { void loadEvents(); }, [loadEvents]);
+  useEffect(()=>{
+    if(!range) return;
+    const controller=new AbortController();
+    const {signal}=controller;
+    setHealthError(false);
+    void api.diagnosticsHealth(range.fromMs,range.toMs,signal)
+      .then(value=>{if(!signal.aborted)setHealth(value);})
+      .catch(()=>{if(!signal.aborted){setHealth(undefined);setHealthError(true);}});
+    return ()=>controller.abort();
+  },[range,revision,activity]);
+
+  useEffect(()=>{
+    let active=true;
+    setBrowser(undefined);
+    void diagnosticsBrowserStatus().then(value=>{if(active)setBrowser(value);});
+    return ()=>{active=false;};
+  },[revision,section]);
+
+  useEffect(()=>{
+    if(!range||!showEvents)return;
+    const controller=new AbortController();
+    const {signal}=controller;
+    setEventsLoading(true);setEventsError('');
+    void api.telemetryEvents({...range,page,pageSize:PAGE_SIZE,
+      severity:severity || (section==='Errors'?'issues':undefined),category,component,tool,taskId,q:search},signal)
+      .then(value=>{if(!signal.aborted)setEvents(value);})
+      .catch(()=>{if(!signal.aborted){setEvents(undefined);setEventsError(tr('Could not load diagnostics.'));}})
+      .finally(()=>{if(!signal.aborted)setEventsLoading(false);});
+    return ()=>controller.abort();
+  },[range,page,severity,category,component,tool,taskId,search,revision,livePage,section,showEvents]);
+  useEffect(()=>{setHealth(undefined);setSelected(null);setEvents(undefined);},[range]);
+  const connectionLabel=browser ? browser.connected ? 'Connected' : 'Unavailable' : 'Unknown';
+  const canExport=!stale && range && health && summary && events && !eventsLoading && !summaryLoading && showEvents;
   useEffect(() => { setPage(1); }, [range, severity, category, component, tool, taskId, search]);
   useEffect(() => { if (selected && events && !events.items.some((item) => item.eventId === selected.eventId)) setSelected(null); }, [events, selected]);
 
@@ -62,51 +99,67 @@ export function DiagnosticsPage() {
       eyebrow={tr('OBSERVABILITY')}
       title={tr('Diagnostics Center')}
       body={tr('Persisted MCP tool activity and structured operational diagnostics from this ChatCMD database.')}
-      actions={<button className="button secondary" type="button" onClick={() => { void loadSummary(); void loadEvents(); }} disabled={summaryLoading || eventsLoading}><RefreshCw className={summaryLoading || eventsLoading ? 'spin' : ''} />{tr('Refresh')}</button>}
+      actions={<button className="button secondary" type="button" onClick={refresh} disabled={summaryLoading && !!range}><RefreshCw className={summaryLoading || eventsLoading ? 'spin' : ''} />{tr('Refresh')}</button>}
     />
+    <nav className="diag-tabs" aria-label={tr('Diagnostics sections')}>{sections.map(name=>
+      <button key={name} aria-current={section===name?'page':undefined} onClick={()=>{
+        if(section===name)return;
+        setSection(name);setSelected(null);setPage(1);setSeverity('');setEvents(undefined);
+        if(stale)refresh();
+      }}>{tr(name)}</button>)}</nav>
     <section className="panel diagnostics-range" aria-label={tr('Date range')}>
       <label>{tr('From')}<input type="date" value={fromDate} max={toDate} onChange={(event) => setFromDate(event.target.value)} /></label>
       <label>{tr('To')}<input type="date" value={toDate} min={fromDate} onChange={(event) => setToDate(event.target.value)} /></label>
       <span className="diagnostics-utc-note">{tr('All boundaries are UTC days.')}</span>
+      <span className="diag-live" role="status" data-live={connection==='online'}>{tr(connection)}{stale || connection!=='online'?' · '+tr('Snapshot may be stale. Refresh for latest totals.'):''}</span>
+      {showEvents && <button className="button secondary" disabled={!canExport} onClick={()=>{
+        if(canExport && events)downloadDiagnostics(exportEventsJson(events.items,summary,health,connectionLabel),'chatcmd-diagnostics.json');
+      }}><Download/>{tr('Export snapshot')}</button>}
       {!range && <span className="diagnostics-inline-error"><AlertTriangle />{tr('The start date must not be after the end date.')}</span>}
     </section>
 
-    {summaryLoading && !summary ? <Loading label={tr('Loading telemetry summary')} /> : summaryError && !summary ? <ErrorState message={summaryError} retry={() => void loadSummary()} /> : summary ? <SummarySection summary={summary} summaryError={summaryError} /> : null}
-
+    {range && <>
+    {healthError && <p role="alert">{tr('Health checks unavailable. Refresh to retry.')}</p>}
+    {section==='Health checks' && (health?<HealthChecks health={health} browser={browser}/>:!healthError && <Loading label={tr('Checking health')} />)}
+    {section==='Subagent timeline' && <DiagnosticsTimeline key={range.fromMs+'-'+range.toMs} range={range} revision={revision+activity}/>}
+    {(section==='Overview'||section==='MCP performance') && (summaryLoading ? <Loading label={tr('Loading telemetry summary')} /> : summaryError ? <ErrorState message={summaryError} retry={refresh}/> : summary ?
+      section==='MCP performance' ? <DiagnosticsProfiler summary={summary}/> :
+      <SummarySection summary={summary} health={health} browser={connectionLabel}/> : null)}
+    {showEvents && <>
     <section className="panel diagnostics-filters" aria-label={tr('Diagnostic filters')}>
       <div className="diagnostics-filter-grid">
-        <label>{tr('Severity')}<select value={severity} onChange={(event) => setSeverity(event.target.value)}>{SEVERITIES.map((value) => <option key={value || 'all'} value={value}>{value ? tr(value) : tr('All')}</option>)}</select></label>
+        <label>{tr('Severity')}<select value={severity} onChange={(event) => setSeverity(event.target.value)}>{SEVERITIES.filter(v=>section!=='Errors'||v!=='info').map((value) => <option key={value || 'all'} value={value}>{value ? tr(value) : tr('All')}</option>)}</select></label>
         <label>{tr('Category')}<select value={category} onChange={(event) => setCategory(event.target.value)}><option value="">{tr('All')}</option>{(summary?.diagnostics.byCategory ?? []).map((bucket) => <option key={bucket.key} value={bucket.key}>{bucket.key} ({bucket.count})</option>)}</select></label>
         <label>{tr('Component')}<input value={component} placeholder="runtime" onChange={(event) => setComponent(event.target.value)} /></label>
         <label>{tr('Tool')}<input value={tool} placeholder="fs_read_text" onChange={(event) => setTool(event.target.value)} /></label>
         <label>{tr('Task ID')}<input value={taskId} placeholder="task-…" onChange={(event) => setTaskId(event.target.value)} /></label>
-        <label className="diagnostics-search">{tr('Search')}<span><input value={searchDraft} onChange={(event) => setSearchDraft(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') setSearch(searchDraft.trim()); }} placeholder={tr('Message or operation')} /><button className="button secondary" type="button" onClick={() => setSearch(searchDraft.trim())}><Search />{tr('Search')}</button></span></label>
+        <label className="diagnostics-search">{tr('Search')}<span><input value={searchDraft} onChange={(event) => setSearchDraft(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') setSearch(searchDraft.trim()); }} placeholder={tr('Code, request or operation')} /><button className="button secondary" type="button" onClick={() => setSearch(searchDraft.trim())}><Search />{tr('Search')}</button></span></label>
       </div>
       {events && <p className="diagnostics-count">{tr('{count} matching events', { count: formatAppNumber(events.total) })} · {tr('{count} events dropped by the bounded queue', { count: formatAppNumber(events.droppedByQueue) })}</p>}
     </section>
 
-    {eventsLoading && !events ? <Loading label={tr('Loading diagnostics')} /> : eventsError && !events ? <ErrorState message={eventsError} retry={() => void loadEvents()} /> : events ? <EventsSection events={events} loading={eventsLoading} error={eventsError} selected={selected} onSelect={setSelected} onPage={setPage} /> : null}
+    {eventsLoading && !events ? <Loading label={tr('Loading diagnostics')} /> : eventsError && !events ? <ErrorState message={eventsError} retry={refresh} /> : events ? <EventsSection events={events} loading={eventsLoading} error={eventsError} selected={selected} onSelect={setSelected} onPage={setPage} /> : null}
+    </>}
+    </>}
   </div>;
 }
 
-function SummarySection({ summary, summaryError }: { summary: TelemetrySummary; summaryError: string }) {
+function SummarySection({ summary, health, browser }: { summary: TelemetrySummary; health?: DiagnosticsHealth; browser:string }) {
   const maxDaily = Math.max(1, ...summary.daily.map((point) => point.calls));
   return <>
-    {summaryError && <div className="diagnostics-banner" role="status"><AlertTriangle />{summaryError}</div>}
     <section className="card-grid diagnostics-summary" aria-label={tr('Telemetry summary')}>
-      <Metric label={tr('Tool calls')} value={formatAppNumber(summary.totals.calls)} detail={tr('Persisted in the selected range')} />
-      <Metric label={tr('Error rate')} value={`${(summary.totals.errorRate * 100).toFixed(1)}%`} detail={`${formatAppNumber(summary.totals.failure)} ${tr('failed')} · ${formatAppNumber(summary.totals.timeout)} ${tr('timed out')}`} />
-      <Metric label={tr('Average latency')} value={formatMs(summary.totals.averageDurationMs)} detail={tr('Measured tool duration')} />
-      <Metric label={tr('Slowest call')} value={formatMs(summary.totals.maxDurationMs)} detail={tr('Maximum observed duration')} />
-      <Metric label={tr('Diagnostics')} value={formatAppNumber(summary.diagnostics.total)} detail={tr('Warning, error and critical events')} />
+      <Metric label={tr('MCP calls')} value={formatAppNumber(summary.totals.calls)} detail={tr('Selected range')} />
+      <Metric label={tr('MCP failures')} value={formatAppNumber(summary.totals.failure+summary.totals.timeout)} detail={formatAppNumber(summary.totals.timeout)+' '+tr('timed out')} />
+      <Metric label={tr('Failure rate')} value={summary.totals.calls ? (summary.totals.errorRate*100).toFixed(1)+'%' : '—'} detail={tr('Includes timeouts')} />
+      <Metric label={tr('Active tasks')} value={String(health?.activeTasks ?? '—')} detail={tr('Running now')}/>
+      <Metric label={tr('Pending subagents')} value={String(health?.pendingSubagents ?? '—')} detail={tr('Current queue')}/>
+      <Metric label={tr('Failed subagents')} value={String(health?.failedSubagents ?? '—')} detail={tr('Failures and timeouts in range')}/>
+      <Metric label={tr('Finalizer incidents')} value={String(health?.finalizerFailures ?? '—')} detail={tr('Recorded failures and interruptions')}/>
+      <Metric label={tr('Browser bridge')} value={tr(browser)} detail={tr('Optional extension')}/>
     </section>
     <section className="panel">
       <header className="panel-title"><div><span className="eyebrow">{tr('HISTORY')}</span><h2>{tr('Daily tool calls')}</h2></div><span className="diagnostics-utc-note">{tr('UTC')}</span></header>
-      {summary.daily.length ? <div className="diagnostics-bars" role="img" aria-label={tr('Daily tool call counts')}>{summary.daily.map((point) => <div key={point.date} className="diagnostics-bar" title={`${point.date}: ${point.calls} calls · ${formatMs(point.averageDurationMs)} avg`}><i style={{ height: `${Math.max(4, Math.round((point.calls / maxDaily) * 100))}%` }} /><span>{point.date.slice(5)}</span></div>)}</div> : <div className="inline-empty">{tr('No tool calls recorded in this range.')}</div>}
-    </section>
-    <section className="panel">
-      <header className="panel-title"><div><span className="eyebrow">{tr('MCP PERFORMANCE')}</span><h2>{tr('Tool breakdown')}</h2></div></header>
-      {summary.tools.length ? <div className="data-table-wrap"><table className="data-table"><thead><tr><th>{tr('Tool')}</th><th>{tr('Calls')}</th><th>{tr('Success')}</th><th>{tr('Failure')}</th><th>{tr('Timeout')}</th><th>{tr('Average')}</th><th>{tr('Max')}</th><th>{tr('Percentiles')}</th></tr></thead><tbody>{summary.tools.map((tool) => <tr key={tool.tool}><td><code>{tool.tool}</code></td><td>{formatAppNumber(tool.calls)}</td><td>{formatAppNumber(tool.success)}</td><td>{formatAppNumber(tool.failure)}</td><td>{formatAppNumber(tool.timeout)}</td><td>{formatMs(tool.averageDurationMs)}</td><td>{formatMs(tool.maxDurationMs)}</td><td title={percentileText(tool.p50Ms, tool.p95Ms, tool.samples)}>{percentileText(tool.p50Ms, tool.p95Ms, tool.samples)}</td></tr>)}</tbody></table></div> : <div className="inline-empty">{tr('No tool metrics yet.')}</div>}
+      {summary.daily.length === 1 ? <p className="inline-empty">{summary.daily[0].date} · {formatAppNumber(summary.daily[0].calls)} {tr('calls')} · {formatMs(summary.daily[0].averageDurationMs)} {tr('average')}</p> : summary.daily.length ? <div className="diagnostics-bars" role="img" aria-label={tr('Daily tool call counts')}>{summary.daily.map((point) => <div key={point.date} className="diagnostics-bar" title={`${point.date}: ${point.calls} calls · ${formatMs(point.averageDurationMs)} avg`}><i style={{ height: `${Math.max(4, Math.round((point.calls / maxDaily) * 100))}%` }} /><span>{point.date.slice(5)}</span></div>)}</div> : <div className="inline-empty">{tr('No tool calls recorded in this range.')}</div>}
     </section>
   </>;
 }
@@ -128,20 +181,13 @@ function EventsSection({ events, loading, error, selected, onSelect, onPage }: {
 
 function EventDetails({ event, onClose }: { event: TelemetryEvent; onClose: () => void }) {
   const [copied, setCopied] = useState(false);
-  const copy = async () => { try { await navigator.clipboard.writeText(copySummary(event)); setCopied(true); window.setTimeout(() => setCopied(false), 1500); } catch { setCopied(false); } };
-  const download = () => {
-    const blob = new Blob([exportEventsJson([event])], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const anchor = document.createElement('a');
-    anchor.href = url; anchor.download = `chatcmd-diagnostic-${event.eventId}.json`;
-    document.body.append(anchor);
-    anchor.click();
-    anchor.remove();
-    URL.revokeObjectURL(url);
-  };
+  useEffect(()=>{if(!copied)return; const timer=window.setTimeout(()=>setCopied(false),1500);return ()=>window.clearTimeout(timer);},[copied]);
+  const copy = async () => { try { await navigator.clipboard.writeText(copySummary(event)); setCopied(true); } catch { setCopied(false); } };
+  const download = () => downloadDiagnostics(exportEventsJson([event]),'chatcmd-diagnostic-'+(/^[a-z0-9-]+$/i.test(event.eventId)?event.eventId:'event')+'.json');
   return <aside className="diagnostics-details" aria-label={tr('Diagnostic details')}>
     <header><div><span className={`diagnostics-severity ${event.severity}`}>{event.severity}</span><strong>{event.category ?? event.operation}</strong></div><button className="button secondary" type="button" onClick={onClose}>{tr('Close')}</button></header>
     <dl>
+      <Detail label={tr('Event ID')} value={event.eventId} />
       <Detail label={tr('Time')} value={event.occurredAt} />
       <Detail label={tr('Operation')} value={event.operation} />
       <Detail label={tr('Component')} value={event.component} />
@@ -164,17 +210,6 @@ function EventDetails({ event, onClose }: { event: TelemetryEvent; onClose: () =
     </div>
     <Troubleshooting event={event} />
   </aside>;
-}
-
-function Troubleshooting({ event }: { event: TelemetryEvent }) {
-  const steps: string[] = [];
-  if (event.category === 'USER_MESSAGE_SYNC') steps.push(tr('Call agent_user_message with the exact current user message and the same turnId before other tools.'));
-  if (event.category === 'WINDOWS_RUNTIME') steps.push(tr('Check that the executable exists on PATH and try its explicit extension (for example npm.cmd).'));
-  if (event.category === 'WATCHDOG_INTERRUPTION' || event.category === 'FINALIZER_MISSING') steps.push(tr('Check whether the agent was still reasoning. A late finalizer reopens the turn; an inactivity release is not a success.'));
-  if (event.category === 'AUTHORIZATION') steps.push(tr('Review the agent tool allowlist, approval grants and workspace scopes.'));
-  if (event.category === 'SUBAGENT_STARTUP' || event.category === 'BROWSER_EXTENSION') steps.push(tr('Check the subagent run, browser extension connection and fallback attempt state.'));
-  if (!steps.length) steps.push(tr('Use the correlation IDs above in the task timeline before retrying the operation.'));
-  return <div className="diagnostics-troubleshooting"><strong>{tr('Suggested next steps')}</strong><ul>{steps.map((step) => <li key={step}>{step}</li>)}</ul></div>;
 }
 
 function Detail({ label, value }: { label: string; value: ReactNode }) {

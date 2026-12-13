@@ -21,6 +21,8 @@ mod mcp_origin_policy;
 mod mutation_journal_bridge;
 mod operational_telemetry;
 mod runtime_host;
+#[cfg(not(feature = "embedded-web"))]
+mod spa;
 mod updater;
 mod version;
 mod websocket;
@@ -44,8 +46,6 @@ use chatcmd_runtime::{
 use chatcmd_storage::{SqliteRepository, resolve_database_path};
 use serde_json::json;
 use tokio::sync::broadcast;
-#[cfg(not(feature = "embedded-web"))]
-use tower_http::services::{ServeDir, ServeFile};
 use tower_http::trace::TraceLayer;
 
 use catalog_seed::seed_catalog;
@@ -301,10 +301,7 @@ async fn run_server(ready: Option<std::sync::mpsc::Sender<()>>) -> Result<()> {
     #[cfg(not(feature = "embedded-web"))]
     let management = {
         let frontend_dir = resolve_frontend_dir();
-        let frontend_index = frontend_dir.join("index.html");
-        let frontend =
-            ServeDir::new(&frontend_dir).not_found_service(ServeFile::new(frontend_index));
-        management.fallback_service(frontend).with_state(state)
+        spa::with_frontend(management, frontend_dir).with_state(state)
     };
     let app = mcp
         .merge(management)

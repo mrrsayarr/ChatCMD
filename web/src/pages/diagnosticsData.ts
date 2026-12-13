@@ -1,4 +1,4 @@
-import type { TelemetryEvent } from '../api';
+import type { DiagnosticsHealth, TelemetryEvent, TelemetrySummary } from '../api';
 
 const DAY_MS = 24 * 60 * 60 * 1_000;
 
@@ -31,31 +31,52 @@ export function formatMs(ms: number | null | undefined): string {
   return `${Math.floor(ms / 60_000)} m ${Math.round((ms % 60_000) / 1_000)} s`;
 }
 
-export function exportEventsJson(events: TelemetryEvent[]): string {
-  return JSON.stringify(
-    {
-      exportedAt: new Date().toISOString(),
-      provenance: 'server-sanitized telemetry events',
-      eventCount: events.length,
-      events,
+// Positive projection only. Never serialize a raw server record or untrusted
+// message, arguments, detail fields, URLs or arbitrary client-selected IDs.
+const code = (s?: string | null) => s && /^[a-zA-Z][a-zA-Z0-9_]{0,80}$/.test(s)
+  && !/password|bearer|secret|cookie|token|api_?key|authorization_header/i.test(s) ? s : null;
+const id = (s?: string | null) => s && /^(?:(?:task|turn|diag|tool|agent|request|boot|subagent|chat)-){0,4}(?:[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}|[0-9]{1,16})$/i.test(s) ? s : null;
+function project(event: TelemetryEvent) {
+  return {
+    eventId: id(event.eventId), occurredAt: new Date(event.occurredAtMs).toISOString(),
+    kind: code(event.kind), severity: code(event.severity), component: code(event.component),
+    operation: code(event.operation), toolName: code(event.toolName), outcome: code(event.outcome),
+    category: code(event.category), errorCode: code(event.errorCode), durationMs: event.durationMs,
+    taskId: id(event.taskId), turnId: id(event.turnId), requestId: id(event.requestId),
+    executionRoute: code(event.executionRoute),
+  };
+}
+export function exportEventsJson(events: TelemetryEvent[], summary?: TelemetrySummary, health?: DiagnosticsHealth, browser?: string) {
+  const metrics = summary?.totals;
+  return JSON.stringify({
+    exportedAt: new Date().toISOString(), provenance: 'server-sanitized telemetry events, selected page only',
+    eventCount: events.length, events: events.map(project),
+    range: summary && { fromMs: summary.fromMs, toMs: summary.toMs },
+    totals: metrics && { calls:metrics.calls, success:metrics.success, failure:metrics.failure, timeout:metrics.timeout,
+      cancelled:metrics.cancelled, errorRate:metrics.errorRate, averageDurationMs:metrics.averageDurationMs, maxDurationMs:metrics.maxDurationMs },
+    tools: summary?.tools.map(t=>({tool:code(t.tool),calls:t.calls,success:t.success,failure:t.failure,
+      timeout:t.timeout,medianMs:t.medianMs,p95Ms:t.p95Ms,maxDurationMs:t.maxDurationMs,samples:t.samples,errorCategory:code(t.errorCategory)})),
+    categories:summary?.diagnostics.byCategory.map(b=>({category:code(b.key),count:b.count})),
+    health:health && {
+      checkedAtMs:health.checkedAtMs, platform:code(health.platform),schemaVersion:health.schemaVersion,
+      version:/^\d+(?:\.\d+){1,4}$/.test(health.version)?health.version:null,
+      sqliteVersion:/^\d+(?:\.\d+){1,4}$/.test(health.sqliteVersion??'')?health.sqliteVersion:null,
+      activeTasks:health.activeTasks,pendingSubagents:health.pendingSubagents,failedSubagents:health.failedSubagents,
+      finalizerFailures:health.finalizerFailures,dropped:health.dropped,browser:code(browser),
+      checks:Object.fromEntries(Object.entries(health.checks).filter(([key,value])=>
+        ['http','sqlite','catalog','schema','storage','workers','finalizers','mcp'].includes(key) &&
+        ['Healthy','Degraded','Unavailable','Not Configured','Unknown'].includes(value))),
     },
-    null,
-    2,
-  );
+  }, null, 2);
 }
 
 export function copySummary(event: TelemetryEvent): string {
-  return [
-    `ChatCMD diagnostic ${event.eventId}`,
-    `time: ${event.occurredAt}`,
-    `severity: ${event.severity}`,
-    `category: ${event.category ?? 'n/a'}`,
-    `component: ${event.component}`,
-    `operation: ${event.operation}`,
-    `outcome: ${event.outcome}`,
-    `error: ${event.errorCode ?? 'n/a'}`,
-    `task: ${event.taskId ?? 'n/a'}`,
-    `turn: ${event.turnId ?? 'n/a'}`,
-    `message: ${event.message ?? 'n/a'}`,
-  ].join('\n');
+  return Object.entries(project(event)).filter(([,value])=>value != null).map(([key,value])=>key+' '+value).join('\n');
+}
+
+export function downloadDiagnostics(data:string, name:string) {
+  const url=URL.createObjectURL(new Blob([data],{type:'application/json'}));
+  const link=document.createElement('a');
+  link.href=url; link.download=name; document.body.append(link);
+  try { link.click(); } finally { link.remove(); URL.revokeObjectURL(url); }
 }

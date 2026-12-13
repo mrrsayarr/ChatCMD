@@ -70,35 +70,6 @@ impl RuntimeHost {
         Ok(matched)
     }
 
-    pub(super) async fn unique_recent_chatgpt_bridge_task(
-        &self,
-        agent_id: &str,
-    ) -> RuntimeResult<Option<String>> {
-        let cutoff = now_ms().saturating_sub(90_000);
-        let rows = sqlx::query_scalar::<_, String>(
-            r#"SELECT r.task_id
-               FROM chatgpt_bridge_requests r
-               JOIN tasks t ON t.id=r.task_id
-               LEFT JOIN chatgpt_conversations c ON c.task_id=r.task_id
-               WHERE r.task_id IS NOT NULL
-                 AND t.agent_id=? AND t.source='chatgpt_web' AND t.status='running'
-                 AND r.status IN ('queued','running','stop_requested')
-                 AND (c.active_request_id=r.id OR r.updated_at_ms>=?)
-               GROUP BY r.task_id
-               ORDER BY MAX(CASE WHEN c.active_request_id=r.id THEN 1 ELSE 0 END) DESC,
-                        MAX(r.updated_at_ms) DESC
-               LIMIT 2"#,
-        )
-        .bind(agent_id)
-        .bind(cutoff)
-        .fetch_all(self.repository.pool())
-        .await
-        .map_err(|_| {
-            RuntimeError::new("storage_error", "active ChatGPT bridge task lookup failed")
-        })?;
-        Ok((rows.len() == 1).then(|| rows[0].clone()))
-    }
-
     pub(super) async fn bound_task_for_turn(
         &self,
         context: &OperationContext,
